@@ -361,3 +361,17 @@ def test_direct_email_to_client_with_card_lands_on_card():
     odoo = FakeOdoo(leads={"client@acme.com": 42})
     assert poller(odoo=odoo).process(msg()) == "filed"
     assert odoo.lead_posts[0]["lead_id"] == 42
+
+
+def test_forward_from_teammate_files_under_their_recipient():
+    # A teammate's sent mail, forwarded to the inbox: the teammate is our side,
+    # so the email goes to the person they wrote to, with a new contact if needed.
+    odoo = FakeOdoo(partners={"teammate@gmail.com": 7})
+    odoo.team_emails = lambda: {"teammate@gmail.com"}
+    body = ("fyi\n\n---------- Forwarded message ---------\n"
+            "From: Teammate <teammate@gmail.com>\nDate: Mon, Nov 16, 2026\n"
+            "Subject: Quick idea\nTo: info@partner.org <info@partner.org>\n\nHey team")
+    m = msg(to="amebo2019+crm@gmail.com", body=body)
+    assert poller(odoo=odoo).process(m) == "filed_created"
+    assert odoo.created[0]["email"] == "info@partner.org"
+    assert odoo.posts[0]["partner_id"] == odoo.created[0]["id"]

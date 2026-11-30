@@ -88,6 +88,16 @@ class OdooClient:
                         [[("email", "=ilike", email)]], {"fields": ["id"], "limit": 1})
         return rows[0]["id"] if rows else None
 
+    def team_emails(self) -> set:
+        """Addresses of this CRM's internal users (the team). A teammate in a
+        forwarded thread is our side, never the client. Read once per client."""
+        if getattr(self, "_team_emails", None) is None:
+            rows = self._kw("res.users", "search_read", [[("share", "=", False)]],
+                            {"fields": ["login", "email"]})
+            self._team_emails = {(r.get(k) or "").lower() for r in rows for k in ("login", "email")
+                                 if "@" in (r.get(k) or "")}
+        return self._team_emails
+
     def create_partner(self, name: str, email: str) -> int:
         pid = self._kw("res.partner", "create", [{"name": name or email, "email": email}])
         logger.info("created partner %s <%s> id=%s", name, email, pid)

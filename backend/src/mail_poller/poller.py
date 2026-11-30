@@ -252,10 +252,10 @@ class Poller:
         self._base_local = (config.imap_user.split("@", 1)[0] or "").lower()
         self.intake_sink = intake_sink or _abra_intake_sink
 
-    def _own_address_test(self, sender: str) -> Callable[[str], bool]:
+    def _own_address_test(self, sender: str, team=()) -> Callable[[str], bool]:
         """True for our side of a thread: the sender, the allowlist, trusted
-        domains, and this inbox. Those are never the client."""
-        own = {sender.lower(), *(a.lower() for a in self.config.allowlist)}
+        domains, the CRM's own users, and this inbox. Those are never the client."""
+        own = {sender.lower(), *(a.lower() for a in self.config.allowlist), *team}
         domains = {d.lower() for d in self.config.trusted_domains}
 
         def is_own(addr: str) -> bool:
@@ -358,7 +358,13 @@ class Poller:
 
         sender = parseaddr(from_hdr)[1]
         body = body_text(msg)
-        is_own = self._own_address_test(sender)
+        team_emails = getattr(odoo, "team_emails", None)
+        try:
+            team = team_emails() if team_emails else set()
+        except Exception:
+            logger.exception("could not read the CRM's users; teammates may be filed as clients")
+            team = set()
+        is_own = self._own_address_test(sender, team)
         recips = [a for a in recipient_addresses(msg, exclude_locals=[self._base_local])
                   if not is_own(a)]
         forwarded = False
