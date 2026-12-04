@@ -15,6 +15,7 @@ from slack_sdk.errors import SlackApiError
 
 from src.services.qa_service import QAService
 from src.db.connection import DatabaseConnection
+from src.services.slack_tokens import bot_token_for
 from psycopg2 import extras
 
 logging.basicConfig(level=logging.INFO)
@@ -104,7 +105,7 @@ async def _deliver(web_client, answer, channel, thread_ts, trigger_ts):
 
 
 
-async def _claimed_by_max(web_client, instance_slug, channel, ts, thread_root):
+async def _claimed_by_max(web_client, instance_slug, channel, ts, thread_root, team_id=None):
     """True if amebo-max (instance config `max_answerer`) answered this one.
 
     See src/services/max_answerer.py. Without that config, always False.
@@ -115,7 +116,7 @@ async def _claimed_by_max(web_client, instance_slug, channel, ts, thread_root):
     from src.services.max_answerer import claimed_by_max
     inst = InstanceRepo().get_by_slug(instance_slug) or {}
     cfg = (inst.get("config") or {}).get("max_answerer")
-    return await claimed_by_max(web_client, cfg, channel, ts, thread_root)
+    return await claimed_by_max(web_client, cfg, channel, ts, thread_root, team_id)
 
 
 def _resolve_org_and_instance(workspace_id: str):
@@ -232,8 +233,7 @@ async def process_slash_command(client: SocketModeClient, req: SocketModeRequest
 
             logger.info(f"Command: {command} from {user_id}: {text}")
 
-            # Create web client for posting messages
-            web_client = AsyncWebClient(token=BOT_TOKEN)
+            web_client = AsyncWebClient(token=bot_token_for(team_id))
 
             if command == "/ask":
                 await handle_ask(web_client, user_id, channel_id, text, private=True)
@@ -245,7 +245,7 @@ async def process_slash_command(client: SocketModeClient, req: SocketModeRequest
         except Exception as e:
             logger.error(f"Error processing slash command: {e}", exc_info=True)
             try:
-                web_client = AsyncWebClient(token=BOT_TOKEN)
+                web_client = AsyncWebClient(token=bot_token_for(req.payload.get("team_id")))
                 await web_client.chat_postEphemeral(
                     channel=channel_id,
                     user=user_id,
@@ -493,8 +493,7 @@ async def handle_app_mention(team_id, channel, text, user, ts, thread_ts=None):
         import re
         question = re.sub(r'<@[A-Z0-9]+>', '', text).strip()
 
-        # Create web client
-        web_client = AsyncWebClient(token=BOT_TOKEN)
+        web_client = AsyncWebClient(token=bot_token_for(team_id))
 
         # Handle greetings
         if not question or question.lower() in ['hi', 'hello', 'hey']:
@@ -508,7 +507,7 @@ async def handle_app_mention(team_id, channel, text, user, ts, thread_ts=None):
         # Resolve org + instance so the loop can use this team's tools and
         # attribute gated actions (e.g. creating a Taiga task) to the org.
         org_id, instance_slug = _resolve_org_and_instance(team_id)
-        if await _claimed_by_max(web_client, instance_slug, channel, ts, thread_root):
+        if await _claimed_by_max(web_client, instance_slug, channel, ts, thread_root, team_id):
             return
 
         # Get answer from Q&A service (with thread context for conversation memory).
@@ -552,7 +551,7 @@ async def handle_app_mention(team_id, channel, text, user, ts, thread_ts=None):
     except Exception as e:
         logger.error(f"Error handling app mention: {e}", exc_info=True)
         try:
-            web_client = AsyncWebClient(token=BOT_TOKEN)
+            web_client = AsyncWebClient(token=bot_token_for(team_id))
             await web_client.chat_postMessage(
                 channel=channel,
                 thread_ts=thread_ts or ts,
@@ -566,6 +565,7 @@ async def is_thread_parent_our_bot(
     channel: str,
     thread_ts: str,
     bot_user_id: str,
+    team_id: str = None,
 ) -> bool:
     """
     True iff the parent message of the given thread was posted by our
@@ -578,7 +578,7 @@ async def is_thread_parent_our_bot(
     if not thread_ts or not channel:
         return False
     try:
-        web_client = AsyncWebClient(token=BOT_TOKEN)
+        web_client = AsyncWebClient(token=bot_token_for(team_id))
         resp = await web_client.conversations_history(
             channel=channel,
             latest=thread_ts,
@@ -625,10 +625,10 @@ async def handle_thread_reply(team_id, channel, text, user, ts, thread_ts):
         if not question:
             return
 
-        web_client = AsyncWebClient(token=BOT_TOKEN)
+        web_client = AsyncWebClient(token=bot_token_for(team_id))
 
         org_id, instance_slug = _resolve_org_and_instance(team_id)
-        if await _claimed_by_max(web_client, instance_slug, channel, ts, thread_ts):
+        if await _claimed_by_max(web_client, instance_slug, channel, ts, thread_ts, team_id):
             return
         qa_service = QAService(workspace_id=team_id, org_id=org_id)
         result = qa_service.answer_question(
@@ -671,7 +671,7 @@ async def handle_thread_reply(team_id, channel, text, user, ts, thread_ts):
     except Exception as exc:
         logger.error(f"Error handling thread reply: {exc}", exc_info=True)
         try:
-            web_client = AsyncWebClient(token=BOT_TOKEN)
+            web_client = AsyncWebClient(token=bot_token_for(team_id))
             await web_client.chat_postMessage(
                 channel=channel,
                 thread_ts=thread_ts,

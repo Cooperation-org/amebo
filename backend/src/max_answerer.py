@@ -23,7 +23,6 @@ logger = logging.getLogger("amebo-max")
 
 app = FastAPI()
 answerer = MaxAnswerer(
-    bot_token=os.environ["SLACK_BOT_TOKEN"],
     workdir=os.environ["AMEBO_MAX_WORKDIR"],
     claude_bin=os.getenv("AMEBO_MAX_CLAUDE", "claude"),
     timeout_seconds=int(os.getenv("AMEBO_MAX_TIMEOUT_SECONDS", "600")),
@@ -42,12 +41,15 @@ async def mention(request: Request):
     body = await request.json()
     channel, ts = body.get("channel", ""), body.get("ts", "")
     thread_ts = body.get("thread_ts") or ts
+    team = body.get("team")
     if not (_SLACK_ID.match(channel) and _SLACK_TS.match(ts) and _SLACK_TS.match(thread_ts)):
         raise HTTPException(status_code=400, detail="channel, ts, thread_ts required")
+    if team is not None and not _SLACK_ID.match(team):
+        raise HTTPException(status_code=400, detail="team must be a Slack team id")
 
     async def run():
         try:
-            outcome = await answerer.handle(channel, ts, thread_ts)
+            outcome = await answerer.handle(channel, ts, thread_ts, team)
         except Exception:
             logger.exception("amebo-max failed on %s/%s", channel, ts)
             return

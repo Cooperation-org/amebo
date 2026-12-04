@@ -81,8 +81,9 @@ async def test_backend_answers_when_max_did_not_claim():
 
 
 def _answerer(messages, user):
-    a = ma.MaxAnswerer(bot_token="xoxb-test", workdir="/tmp", claude_bin="true")
+    a = ma.MaxAnswerer(workdir="/tmp", claude_bin="true")
     a.web = AsyncMock()
+    a._web_for = lambda team: a.web
     a.web.auth_test.return_value = {"user_id": "UBOT", "team_id": "T1"}
     a.web.conversations_replies.return_value = {"messages": messages}
     a.web.users_info.return_value = {"user": user}

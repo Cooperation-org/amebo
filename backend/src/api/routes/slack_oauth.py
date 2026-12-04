@@ -25,6 +25,7 @@ from src.api.models import (
 from src.api.auth_utils import get_current_user
 from src.db.connection import DatabaseConnection
 from src.services.credential_service import CredentialService
+from src.services.slack_tokens import bot_token_for
 from src.services.backfill_service import BackfillService
 
 router = APIRouter()
@@ -558,9 +559,7 @@ async def slack_events(request: Request):
                 and text
             ):
                 import asyncio
-                import os
 
-                bot_user_id = os.getenv("SLACK_BOT_USER_ID")
                 team_id = payload.get("team_id")
 
                 async def process_thread_reply():
@@ -568,25 +567,8 @@ async def slack_events(request: Request):
                         from src.services.slack_commands import (
                             is_thread_parent_our_bot, handle_thread_reply,
                         )
-                        if not bot_user_id:
-                            # First call: discover our own user id via
-                            # auth.test, cache in env for the process.
-                            from slack_sdk.web.async_client import AsyncWebClient
-                            import os as _os
-                            tok = _os.environ.get("SLACK_BOT_TOKEN")
-                            if tok:
-                                try:
-                                    auth = await AsyncWebClient(token=tok).auth_test()
-                                    _os.environ["SLACK_BOT_USER_ID"] = auth.get("user_id", "")
-                                except Exception:
-                                    logger.exception("Could not resolve bot user id")
-                                    return
-                            resolved = _os.environ.get("SLACK_BOT_USER_ID")
-                            if not resolved:
-                                return
-                            bot_uid = resolved
-                        else:
-                            bot_uid = bot_user_id
+                        from src.services.slack_tokens import bot_identity_for
+                        bot_uid, _ = await bot_identity_for(team_id)
 
                         # A reply that @-mentions amebo also arrives as an
                         # app_mention event, which answers it. Handling it
@@ -594,7 +576,7 @@ async def slack_events(request: Request):
                         if bot_uid and f"<@{bot_uid}>" in text:
                             return
 
-                        if await is_thread_parent_our_bot(channel, thread_ts, bot_uid):
+                        if await is_thread_parent_our_bot(channel, thread_ts, bot_uid, team_id):
                             logger.info(
                                 "Thread reply on amebo's message: "
                                 "channel=%s thread_ts=%s user=%s",
@@ -651,7 +633,7 @@ async def slack_commands(request: Request):
         import os
         import asyncio
 
-        web_client = AsyncWebClient(token=os.getenv("SLACK_BOT_TOKEN"))
+        web_client = AsyncWebClient(token=bot_token_for(team_id))
 
         # Process asynchronously in background to avoid Slack timeout
         async def process_ask():
@@ -681,7 +663,7 @@ async def slack_commands(request: Request):
         import os
         import asyncio
 
-        web_client = AsyncWebClient(token=os.getenv("SLACK_BOT_TOKEN"))
+        web_client = AsyncWebClient(token=bot_token_for(team_id))
 
         # Process asynchronously in background to avoid Slack timeout
         async def process_askall():

@@ -354,18 +354,10 @@ class ClaudeMax:
 
 
 class MaxAnswerer(ClaudeMax):
-    def __init__(self, bot_token: str, workdir: str, **kwargs):
-        super().__init__(workdir, **kwargs)
-        self.web = AsyncWebClient(token=bot_token)
-        self._bot_user_id: Optional[str] = None
-        self._bot_team_id: Optional[str] = None
-
-    async def bot_identity(self):
-        if not self._bot_user_id:
-            auth = await self.web.auth_test()
-            self._bot_user_id = auth["user_id"]
-            self._bot_team_id = auth["team_id"]
-        return self._bot_user_id, self._bot_team_id
+    def _web_for(self, team: Optional[str]) -> AsyncWebClient:
+        """Slack client with amebo's bot token in workspace `team`."""
+        from src.services.slack_tokens import bot_token_for
+        return AsyncWebClient(token=bot_token_for(team))
 
     async def handle_card(self, lead_id: int) -> str:
         """Answer the newest note on an elm card, as a note on that card. The
@@ -560,18 +552,22 @@ class MaxAnswerer(ClaudeMax):
             "--output-format", "json",
         ], session_args, prompt, "", timeout)
 
-    async def handle(self, channel: str, ts: str, thread_root: str) -> str:
-        """Answer one Slack message. Returns what happened, for the log."""
+    async def handle(self, channel: str, ts: str, thread_root: str,
+                     team: Optional[str] = None) -> str:
+        """Answer one Slack message, in workspace `team` (the first install's
+        workspace when None). Returns what happened, for the log."""
         from src.services.slack_no_dm import is_dm_channel_id
         if is_dm_channel_id(channel):
             return "ignored: DM; amebo talks only in channels"
         lock = self._thread_locks.setdefault(f"{channel}:{thread_root}", asyncio.Lock())
         async with lock:
-            return await self._handle(channel, ts, thread_root)
+            return await self._handle(self._web_for(team), channel, ts, thread_root)
 
-    async def _handle(self, channel: str, ts: str, thread_root: str) -> str:
-        bot_uid, bot_team = await self.bot_identity()
-        replies = await self.web.conversations_replies(
+    async def _handle(self, web: AsyncWebClient, channel: str, ts: str,
+                      thread_root: str) -> str:
+        auth = await web.auth_test()
+        bot_uid, bot_team = auth["user_id"], auth["team_id"]
+        replies = await web.conversations_replies(
             channel=channel, ts=thread_root, limit=200)
         messages = [m for m in replies.get("messages", [])
                     if float(m.get("ts", 0)) <= float(ts)]
@@ -587,7 +583,7 @@ class MaxAnswerer(ClaudeMax):
         sender = msg.get("user")
         if not sender or msg.get("bot_id"):
             return "skip: not from a person"
-        info = (await self.web.users_info(user=sender)).get("user", {})
+        info = (await web.users_info(user=sender)).get("user", {})
         if (info.get("is_bot") or info.get("is_restricted")
                 or info.get("is_ultra_restricted") or info.get("deleted")
                 or info.get("team_id") != bot_team):
@@ -604,28 +600,28 @@ class MaxAnswerer(ClaudeMax):
             return f"skip: {busy}"
 
         try:
-            await self.web.reactions_add(channel=channel, timestamp=ts, name=CLAIM_REACTION)
+            await web.reactions_add(channel=channel, timestamp=ts, name=CLAIM_REACTION)
         except SlackApiError as e:
             if e.response.get("error") == "already_reacted":
                 return "skip: already claimed"
             raise
         self._claims.append(now)
 
-        names = await self._names({m.get("user") for m in messages if m.get("user")})
+        names = await self._names(web, {m.get("user") for m in messages if m.get("user")})
         session = thread_session_id(channel, thread_root)
         try:
             async with self._slots:
-                answer = await self._ask_claude(session, channel, messages, names, bot_uid)
+                answer = await self._ask_claude(web, session, channel, messages, names, bot_uid)
         except Exception as e:
             logger.exception("amebo-max: claude failed for %s/%s", channel, ts)
-            await self.web.chat_postMessage(
+            await web.chat_postMessage(
                 channel=channel, thread_ts=thread_root,
                 text=f"Sorry, I encountered an error: {e}")
             return "error"
 
         answer = await self._guard(session, channel, answer)
         from src.services.slack_commands import _deliver
-        sent = await _deliver(self.web, answer, channel, thread_root, ts)
+        sent = await _deliver(web, answer, channel, thread_root, ts)
         return "answered" if sent else "silent"
 
     async def _guard(self, session: str, channel: str, answer: str) -> str:
@@ -648,26 +644,26 @@ class MaxAnswerer(ClaudeMax):
                     f", still {still}" if still else "")
         return rewritten or answer
 
-    async def _names(self, user_ids) -> Dict[str, str]:
+    async def _names(self, web: AsyncWebClient, user_ids) -> Dict[str, str]:
         names = {}
         for uid in user_ids:
             try:
-                u = (await self.web.users_info(user=uid)).get("user", {})
+                u = (await web.users_info(user=uid)).get("user", {})
                 names[uid] = (u.get("profile", {}).get("display_name")
                               or u.get("real_name") or uid)
             except SlackApiError:
                 names[uid] = uid
         return names
 
-    async def _ask_claude(self, session: str, channel: str, messages, names, bot_uid) -> str:
+    async def _ask_claude(self, web: AsyncWebClient, session: str, channel: str, messages, names, bot_uid) -> str:
         """Resume the thread's session with the newest message, or start it
         with the whole thread."""
         try:
-            channel_name = (await self.web.conversations_info(channel=channel))["channel"]["name"]
+            channel_name = (await web.conversations_info(channel=channel))["channel"]["name"]
         except SlackApiError:
             channel_name = ""
         try:
-            permalink = (await self.web.chat_getPermalink(
+            permalink = (await web.chat_getPermalink(
                 channel=channel, message_ts=messages[-1]["ts"]))["permalink"]
         except SlackApiError:
             permalink = ""
@@ -682,7 +678,8 @@ class MaxAnswerer(ClaudeMax):
 
 
 async def claimed_by_max(web: AsyncWebClient, max_cfg: Optional[Dict[str, Any]],
-                         channel: str, ts: str, thread_root: str) -> bool:
+                         channel: str, ts: str, thread_root: str,
+                         team: Optional[str] = None) -> bool:
     """Backend side. Hand the mention to amebo-max, wait, then claim it.
 
     True if amebo-max claimed it (the caller does nothing). False if the
@@ -695,7 +692,7 @@ async def claimed_by_max(web: AsyncWebClient, max_cfg: Optional[Dict[str, Any]],
     try:
         async with aiohttp.ClientSession() as s:
             async with s.post(max_cfg["url"], timeout=aiohttp.ClientTimeout(total=5),
-                              json={"channel": channel, "ts": ts,
+                              json={"team": team, "channel": channel, "ts": ts,
                                     "thread_ts": thread_root}) as r:
                 if r.status != 202:
                     logger.warning("amebo-max refused handoff: HTTP %s", r.status)
