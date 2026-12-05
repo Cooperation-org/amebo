@@ -39,7 +39,7 @@ _FWD_START_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _BOARD_RE = re.compile(r"^\s*([a-z0-9-]+)\s*/\s*([a-z0-9-]+)\s*(?:—|-|–)?\s*(https?://\S+)?", re.I)
-_SUBJECT_PREFIX_RE = re.compile(r"^\s*((fwd?|fw)\s*:\s*)+", re.I)
+_SUBJECT_PREFIX_RE = re.compile(r"^(\s*(fwd?|fw|re)\s*:|\s*-)+\s*", re.I)
 
 
 @dataclass(frozen=True)
@@ -57,6 +57,66 @@ def sender_note(body: str) -> str:
     when the email is not a forward (then there is no note to read)."""
     m = _FWD_START_RE.search(body or "")
     return body[:m.start()].strip() if m else ""
+
+
+# Where an earlier message starts inside the forwarded email: another forward
+# or "Original Message" marker, Gmail's "On <date>, <name> wrote:" (often
+# wrapped over two lines), Outlook's "From: ... / Sent:" block, or ">" quoting.
+_EARLIER_RE = re.compile(
+    r"^(-{2,}\s*Forwarded message.*|Begin forwarded message.*|-{2,}\s*Original Message.*"
+    r"|On\b[^\n]*(\n[^\n]*)?wrote:\s*"
+    r"|From:[^\n]*\n\s*(Sent|Date):.*"
+    r"|>.*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_HEADER_LINE_RE = re.compile(r"^\s*(From|Date|Sent|Subject|To|Cc):\s*(.*)$", re.I)
+
+
+def split_thread(body: str):
+    """(note, latest_from, latest_date, latest, earlier), all verbatim.
+    The forwarder's note; the newest message of the forwarded email, which is
+    the task; and everything older, kept as context."""
+    note = sender_note(body)
+    m = _FWD_START_RE.search(body or "")
+    if not m:
+        return note, "", "", (body or "").strip(), ""
+    lines = body[m.end():].splitlines()[1:]
+    hdr, i = {}, 0
+    if "wrote:" in m.group(0):
+        # Inline reply: the quoted message is the newest one; drop one level of ">".
+        hdr["from"] = re.sub(r"^\s*On\s+|\s*wrote:\s*$", "", m.group(0).strip())
+        lines = [re.sub(r"^> ?", "", ln) for ln in lines]
+    while i < len(lines) and (not lines[i].strip() and not hdr):
+        i += 1
+    last = None
+    while i < len(lines):
+        line = lines[i]
+        hm = _HEADER_LINE_RE.match(line)
+        if hm:
+            last = hm.group(1).lower()
+            hdr[last] = hm.group(2).strip()
+        elif last and line.strip():
+            hdr[last] += " " + line.strip()   # a header wrapped onto the next line
+        else:
+            break
+        i += 1
+    rest = "\n".join(lines[i:])
+    em = _EARLIER_RE.search(rest)
+    latest = (rest[:em.start()] if em else rest).strip()
+    earlier = rest[em.start():].strip() if em else ""
+    return note, hdr.get("from", ""), hdr.get("date") or hdr.get("sent", ""), latest, earlier
+
+
+def story_description(sender: str, body: str, limit: int = 20000) -> str:
+    """The story text: the forwarder's note, the newest message (the task),
+    then the earlier thread as context. Nothing written here but the labels."""
+    note, frm, when, latest, earlier = split_thread(body)
+    parts = [f"Forwarded by {sender}: {note}"]
+    who = " · ".join(x for x in (frm, when) if x)
+    parts.append("## Latest message" + (f"\n{who}" if who else "") + f"\n\n{latest}")
+    if earlier:
+        parts.append(f"## Earlier in the thread\n\n{earlier}")
+    return "\n\n".join(parts)[:limit]
 
 
 def clean_subject(subject: str) -> str:
@@ -102,6 +162,13 @@ Projects (slug: name):
 
 Answer with JSON only: {{"task": true|false, "project": "<slug>"|null}}.
 project is null when the note names no project in the list."""
+
+
+def pick_project(note: str, subject: str, projects: List[Project],
+                 llm: Optional[Callable[[str], str]] = None) -> Optional[str]:
+    """Mail in the task folder is a task by where it was sent; the LLM only
+    names the project the note asks for, from the list, or none."""
+    return interpret(note + "\n(This is a task request.)", subject, projects, llm=llm)["project"]
 
 
 def interpret(note: str, subject: str, projects: List[Project],

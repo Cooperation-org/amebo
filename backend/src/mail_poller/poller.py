@@ -302,26 +302,34 @@ class Poller:
                                   subject=subject, tag="intake", detail=str(e)[:200])
 
     def _task_request(self, msg: Message, mid: str, sender: str, subject: str,
-                      body: str, odoo) -> Optional[str]:
-        """A forward whose note asks for a task: Taiga story on the project's
-        board, one line to the forwarder in the project's Slack channel. Runs
-        before CRM filing, which happens either way. Returns the story link."""
+                      body: str, odoo, sent_as_task: bool = False) -> Optional[str]:
+        """Taiga story on the project's board, one line to the forwarder in the
+        project's Slack channel. Returns the story link.
+
+        sent_as_task: mail sent to the +task address (Migadu files it in the
+        "task" folder). It is a task by where it was sent; the note only names
+        the project. Otherwise the note of a forward is asked whether it wants
+        a task at all, and CRM filing happens either way."""
         from src.mail_poller import task_request as tr
-        note = tr.sender_note(body)
+        note = tr.sender_note(body) or (body.strip() if sent_as_task else "")
         if not note:
             return None
         try:
             projects = (self.load_projects or tr.load_projects)()
-            ans = tr.interpret(note, subject, projects, llm=self.llm)
-            if not ans["task"]:
-                return None
-            project = next((p for p in projects if p.slug == ans["project"]), None)
+            if sent_as_task:
+                slug = tr.pick_project(note, subject, projects, llm=self.llm)
+            else:
+                ans = tr.interpret(note, subject, projects, llm=self.llm)
+                if not ans["task"]:
+                    return None
+                slug = ans["project"]
+            project = next((p for p in projects if p.slug == slug), None)
             if project is None:
                 self.repo.dead_letter("task_no_project", message_id=mid, from_addr=sender,
                                       subject=subject, detail=note[:200])
                 return None
             title = tr.clean_subject(subject)
-            description = f"Forwarded by {sender}:\n\n{body.strip()[:20000]}"
+            description = tr.story_description(sender, body)
             ref = (self.create_story or self._create_story)(project, title, description)
             link = f"{project.board_url}?story={ref}"
             if not (self.tell_slack or tr.tell_slack)(project.slack_channel, sender, title, link):
@@ -376,6 +384,11 @@ class Poller:
 
         raw_tag = extract_tag(msg, self._base_local)
         tag, team = parse_tag(raw_tag)
+        if tag == "task":
+            link = self._task_request(msg, mid, parseaddr(from_hdr)[1], subject,
+                                      body_text(msg), self.odoo, sent_as_task=True)
+            self.repo.mark_seen(mid)
+            return "task_filed" if link else "task_not_filed"
         if tag == "intake":
             # +intake → the amebo intake bucket (abra). Async drop, processed
             # later; connected to a task by keyword (either direction). Kept

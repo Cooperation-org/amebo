@@ -27,6 +27,10 @@ class PollerConfig:
     # authserv-ids whose Authentication-Results we trust (our receiver only)
     trusted_authserv: List[str] = field(
         default_factory=lambda: _csv("MAIL_POLLER_TRUSTED_AUTHSERV") or ["google.com"])
+    # IMAP folders read each pass. Migadu files a +tag address in a folder of
+    # that name, so bcc+task@ mail lands in "task".
+    folders: List[str] = field(
+        default_factory=lambda: _csv("MAIL_POLLER_FOLDERS") or ["INBOX", "task"])
     # idempotency seen-set TTL
     seen_ttl_days: int = field(default_factory=lambda: int(os.getenv("MAIL_POLLER_SEEN_TTL_DAYS", "90")))
 

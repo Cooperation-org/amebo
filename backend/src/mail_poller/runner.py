@@ -25,21 +25,8 @@ class ImapRunner:
         M = imaplib.IMAP4_SSL(self.config.imap_host, self.config.imap_port)
         try:
             M.login(self.config.imap_user, self.config.imap_password)
-            M.select("INBOX")
-            typ, data = M.search(None, "UNSEEN")
-            for num in (data[0].split() if data and data[0] else []):
-                typ, msgdata = M.fetch(num, "(RFC822)")
-                if typ != "OK" or not msgdata or not msgdata[0]:
-                    continue
-                raw_bytes = msgdata[0][1]
-                msg = email.message_from_bytes(raw_bytes)
-                try:
-                    status = self.poller.process(msg, raw_bytes=raw_bytes)
-                except Exception:
-                    logger.exception("process failed for a message")
-                    status = "error"
-                counts[status] = counts.get(status, 0) + 1
-                M.store(num, "+FLAGS", "\\Seen")
+            for folder in self.config.folders:
+                self._run_folder(M, folder, counts)
         finally:
             try:
                 M.logout()
@@ -52,6 +39,27 @@ class ImapRunner:
         if counts:
             logger.info("poll pass: %s", counts)
         return counts
+
+    def _run_folder(self, M, folder: str, counts: Dict[str, int]) -> None:
+        """Every unseen message in one folder. A folder that does not exist yet
+        (Migadu makes a +tag folder on first delivery) is skipped."""
+        typ, _ = M.select(f'"{folder}"')
+        if typ != "OK":
+            return
+        typ, data = M.search(None, "UNSEEN")
+        for num in (data[0].split() if data and data[0] else []):
+            typ, msgdata = M.fetch(num, "(RFC822)")
+            if typ != "OK" or not msgdata or not msgdata[0]:
+                continue
+            raw_bytes = msgdata[0][1]
+            msg = email.message_from_bytes(raw_bytes)
+            try:
+                status = self.poller.process(msg, raw_bytes=raw_bytes)
+            except Exception:
+                logger.exception("process failed for a message")
+                status = "error"
+            counts[status] = counts.get(status, 0) + 1
+            M.store(num, "+FLAGS", "\\Seen")
 
     def run_forever(self, interval_seconds: int = 60):
         logger.info("mail poller loop started (interval=%ss)", interval_seconds)

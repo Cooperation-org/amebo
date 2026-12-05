@@ -76,7 +76,7 @@ def test_note_asking_for_task_makes_story_and_slack_line():
     p = poller('{"task": true, "project": "alonovo"}')
     assert p.process(mail("put this on a task in alonovo board")) == "filed"
     assert p.stories[0][:2] == ("alonovo", "Data feed")
-    assert p.stories[0][2].startswith("Forwarded by peter@whatscookin.us:\n\nput this on a task")
+    assert p.stories[0][2].startswith("Forwarded by peter@whatscookin.us: put this on a task")
     assert "Can you send the feed spec?" in p.stories[0][2]
     assert p.slack == [("#alonovo", "peter@whatscookin.us", "Data feed",
                         "https://marten.linkedtrust.us/p/alonovo/board?story=42")]
@@ -102,3 +102,55 @@ def test_not_a_forward_never_asks_the_llm():
 def test_unknown_project_from_llm_is_dropped():
     assert interpret("x", "s", [ALONOVO], llm=lambda _: '{"task": true, "project": "nope"}') \
         == {"task": True, "project": None}
+
+
+GMAIL_THREAD = """put on alonovo board
+
+---------- Forwarded message ---------
+From: Alice Client <alice@client.org>
+Date: Tue, Dec 2, 2026 at 9:00 AM
+Subject: Re: Data feed
+To: Peter <peter@whatscookin.us>
+
+Yes, monthly is fine. Please send the spec by Friday.
+
+On Mon, Dec 1, 2026 at 3:00 PM Peter <
+peter@whatscookin.us> wrote:
+
+> Would a monthly feed work?
+>
+> On Sun, Nov 30, 2026 Alice Client <alice@client.org> wrote:
+>> Can you send the feed spec?
+"""
+
+
+def test_thread_latest_message_is_the_task_rest_is_context():
+    from src.mail_poller.task_request import split_thread, story_description
+    note, frm, when, latest, earlier = split_thread(GMAIL_THREAD)
+    assert note == "put on alonovo board"
+    assert frm == "Alice Client <alice@client.org>"
+    assert when.startswith("Tue, Dec 2")
+    assert latest == "Yes, monthly is fine. Please send the spec by Friday."
+    assert earlier.startswith("On Mon, Dec 1") and "Would a monthly feed work?" in earlier
+    d = story_description("zakia@x.org", GMAIL_THREAD)
+    assert d.index("## Latest message") < d.index("Yes, monthly") < d.index("## Earlier in the thread")
+
+
+def test_inline_reply_quoted_message_is_the_task():
+    from src.mail_poller.task_request import split_thread
+    body = ("put on alonovo board\n\nOn Tue, Dec 2, 2026 Alice <alice@client.org> wrote:\n"
+            "> Please send the spec.\n>\n> On Mon Peter wrote:\n>> Monthly?\n")
+    note, frm, _, latest, earlier = split_thread(body)
+    assert note == "put on alonovo board"
+    assert "alice@client.org" in frm
+    assert latest == "Please send the spec."
+    assert "Monthly?" in earlier
+
+
+def test_outlook_original_message_splits():
+    from src.mail_poller.task_request import split_thread
+    body = ("put on alonovo board\n\n---------- Forwarded message ---------\nFrom: A <a@c.org>\n"
+            "Date: Tue\nSubject: x\n\nLatest text.\n\nFrom: Peter <p@w.us>\nSent: Monday\nTo: A\n\nOlder.\n")
+    _, _, _, latest, earlier = split_thread(body)
+    assert latest == "Latest text."
+    assert earlier.startswith("From: Peter") and "Older." in earlier
