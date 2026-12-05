@@ -254,7 +254,7 @@ class Poller:
         # Task-request seams; None = the real Taiga / Slack / LLM / MAIN.md.
         self.load_projects = None
         self.llm = None
-        self.create_story = None
+        self.file_story = None
         self.tell_slack = None
 
     def _own_address_test(self, sender: str, team=()) -> Callable[[str], bool]:
@@ -328,11 +328,11 @@ class Poller:
                 self.repo.dead_letter("task_no_project", message_id=mid, from_addr=sender,
                                       subject=subject, detail=note[:200])
                 return None
-            title = tr.clean_subject(subject)
-            description = tr.story_description(sender, body)
-            ref = (self.create_story or self._create_story)(project, title, description)
+            ref, title, updated = (self.file_story or tr.file_story)(
+                project, sender, subject, body, llm=self.llm)
             link = f"{project.board_url}?story={ref}"
-            if not (self.tell_slack or tr.tell_slack)(project.slack_channel, sender, title, link):
+            if not (self.tell_slack or tr.tell_slack)(project.slack_channel, sender, title, link,
+                                                      updated):
                 self.repo.dead_letter("task_slack_failed", message_id=mid, from_addr=sender,
                                       subject=subject, detail=link)
             return link
@@ -341,12 +341,6 @@ class Poller:
             self.repo.dead_letter("task_failed", message_id=mid, from_addr=sender,
                                   subject=subject, detail=str(e)[:200])
             return None
-
-    @staticmethod
-    def _create_story(project, title: str, description: str) -> int:
-        from src.mail_poller import task_request as tr
-        return tr.create_story(tr.taiga_client_for(project.taiga_instance),
-                               project.taiga_slug, title, description)
 
     def process(self, msg: Message, raw_bytes: bytes = None) -> str:
         """Process one message. Returns a short status string.

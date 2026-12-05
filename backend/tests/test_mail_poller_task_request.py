@@ -67,8 +67,14 @@ def poller(answer):
     p.prompts = []
     p.llm = lambda prompt: (p.prompts.append(prompt), answer)[1]
     p.stories, p.slack = [], []
-    p.create_story = lambda proj, t, d: (p.stories.append((proj.slug, t, d)), 42)[1]
-    p.tell_slack = lambda ch, who, t, link: (p.slack.append((ch, who, t, link)), True)[1]
+
+    def file_story(proj, sender, subject, body, llm=None):
+        from src.mail_poller.task_request import clean_subject, note_line, parse_thread, render
+        note, msgs = parse_thread(body)
+        p.stories.append((proj.slug, clean_subject(subject), render([note_line(sender, note)], msgs)))
+        return 42, clean_subject(subject), False
+    p.file_story = file_story
+    p.tell_slack = lambda ch, who, t, link, upd=False: (p.slack.append((ch, who, t, link)), True)[1]
     return p
 
 
@@ -76,7 +82,7 @@ def test_note_asking_for_task_makes_story_and_slack_line():
     p = poller('{"task": true, "project": "alonovo"}')
     assert p.process(mail("put this on a task in alonovo board")) == "filed"
     assert p.stories[0][:2] == ("alonovo", "Data feed")
-    assert p.stories[0][2].startswith("Forwarded by peter@whatscookin.us: put this on a task")
+    assert p.stories[0][2].startswith("Forwarded by peter@whatscookin.us: put this on a task in alonovo board\n\n### Alice Client <alice@client.org> · Mon")
     assert "Can you send the feed spec?" in p.stories[0][2]
     assert p.slack == [("#alonovo", "peter@whatscookin.us", "Data feed",
                         "https://marten.linkedtrust.us/p/alonovo/board?story=42")]
@@ -124,33 +130,81 @@ peter@whatscookin.us> wrote:
 """
 
 
-def test_thread_latest_message_is_the_task_rest_is_context():
-    from src.mail_poller.task_request import split_thread, story_description
-    note, frm, when, latest, earlier = split_thread(GMAIL_THREAD)
+def test_thread_splits_into_messages_newest_first():
+    from src.mail_poller.task_request import parse_thread
+    note, msgs = parse_thread(GMAIL_THREAD)
     assert note == "put on alonovo board"
-    assert frm == "Alice Client <alice@client.org>"
-    assert when.startswith("Tue, Dec 2")
-    assert latest == "Yes, monthly is fine. Please send the spec by Friday."
-    assert earlier.startswith("On Mon, Dec 1") and "Would a monthly feed work?" in earlier
-    d = story_description("zakia@x.org", GMAIL_THREAD)
-    assert d.index("## Latest message") < d.index("Yes, monthly") < d.index("## Earlier in the thread")
+    assert msgs[0] == ("Alice Client <alice@client.org> · Tue, Dec 2, 2026 at 9:00 AM",
+                       "Yes, monthly is fine. Please send the spec by Friday.")
+    assert msgs[1][0] == "Mon, Dec 1, 2026 at 3:00 PM Peter < peter@whatscookin.us>"
+    assert msgs[1][1] == "Would a monthly feed work?"
+    assert msgs[2][1] == "Can you send the feed spec?"
+    assert len(msgs) == 3
 
 
 def test_inline_reply_quoted_message_is_the_task():
-    from src.mail_poller.task_request import split_thread
+    from src.mail_poller.task_request import parse_thread
     body = ("put on alonovo board\n\nOn Tue, Dec 2, 2026 Alice <alice@client.org> wrote:\n"
             "> Please send the spec.\n>\n> On Mon Peter wrote:\n>> Monthly?\n")
-    note, frm, _, latest, earlier = split_thread(body)
+    note, msgs = parse_thread(body)
     assert note == "put on alonovo board"
-    assert "alice@client.org" in frm
-    assert latest == "Please send the spec."
-    assert "Monthly?" in earlier
+    assert [t for _, t in msgs] == ["Please send the spec.", "Monthly?"]
 
 
 def test_outlook_original_message_splits():
-    from src.mail_poller.task_request import split_thread
+    from src.mail_poller.task_request import parse_thread
     body = ("put on alonovo board\n\n---------- Forwarded message ---------\nFrom: A <a@c.org>\n"
             "Date: Tue\nSubject: x\n\nLatest text.\n\nFrom: Peter <p@w.us>\nSent: Monday\nTo: A\n\nOlder.\n")
-    _, _, _, latest, earlier = split_thread(body)
-    assert latest == "Latest text."
-    assert earlier.startswith("From: Peter") and "Older." in earlier
+    _, msgs = parse_thread(body)
+    assert msgs == [("A <a@c.org> · Tue", "Latest text."), ("Peter <p@w.us> · Monday", "Older.")]
+
+
+REPLY = """add this too
+
+---------- Forwarded message ---------
+From: Peter <peter@whatscookin.us>
+Date: Wed, Dec 3, 2026 at 8:00 AM
+Subject: Re: Data feed
+To: Alice Client <alice@client.org>
+
+Spec attached.
+
+On Tue, Dec 2, 2026 at 9:00 AM Alice Client <alice@client.org> wrote:
+
+> Yes, monthly is fine. Please send
+> the spec by Friday.
+>
+> On Mon, Dec 1, 2026 at 3:00 PM Peter <peter@whatscookin.us> wrote:
+>> Would a monthly feed work?
+>>
+>> On Sun, Nov 30, 2026 Alice Client <alice@client.org> wrote:
+>>> Can you send the feed spec?
+"""
+
+
+def test_second_forward_goes_on_top_and_thread_appears_once():
+    from src.mail_poller.task_request import (merge, note_line, parse_description,
+                                              parse_thread, render)
+    n1, m1 = parse_thread(GMAIL_THREAD)
+    first = render([note_line("zakia@x.org", n1)], m1)
+    notes, msgs = parse_description(first)
+    assert msgs == m1
+    n2, m2 = parse_thread(REPLY)
+    notes, msgs = merge(notes, msgs, note_line("zakia@x.org", n2), m2)
+    out = render(notes, msgs)
+    assert out.startswith("Forwarded by zakia@x.org: add this too\nForwarded by zakia@x.org: put on alonovo board")
+    assert [t for _, t in msgs][0] == "Spec attached."
+    assert len(msgs) == 4
+    for t in ("Spec attached.", "monthly is fine", "Would a monthly feed work?", "Can you send the feed spec?"):
+        assert out.count(t) == 1
+    assert out.index("Spec attached.") < out.index("monthly is fine") < out.index("Can you send")
+
+
+def test_find_story_by_title_number_or_llm():
+    from src.mail_poller.task_request import find_story
+    stories = [{"id": 1, "ref": 38, "subject": "grades draft"}, {"id": 2, "ref": 40, "subject": "Feed"}]
+    assert find_story(stories, "Grades Draft", "", llm=lambda _: 1 / 0)["ref"] == 38
+    assert find_story(stories, "x", "add to story 40", llm=lambda _: 1 / 0)["ref"] == 40
+    assert find_story(stories, "x", "with the feed one", llm=lambda _: '{"story": 40}')["ref"] == 40
+    assert find_story(stories, "x", "new", llm=lambda _: '{"story": 99}') is None
+    assert find_story(stories, "x", "new", llm=lambda _: '{"story": null}') is None

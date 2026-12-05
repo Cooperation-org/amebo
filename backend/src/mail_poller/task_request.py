@@ -33,11 +33,6 @@ logger = logging.getLogger(__name__)
 PROJECTS_ROOT = Path(os.getenv("PROJECTS_REPO_ROOT", "/opt/shared/projects"))
 ACTIVE_DIR = "Active"
 
-_FWD_START_RE = re.compile(
-    r"(-{2,}\s*Forwarded message|Begin forwarded message|-{2,}\s*Original Message"
-    r"|^\s*On\b.+wrote:\s*$)",
-    re.IGNORECASE | re.MULTILINE,
-)
 _BOARD_RE = re.compile(r"^\s*([a-z0-9-]+)\s*/\s*([a-z0-9-]+)\s*(?:—|-|–)?\s*(https?://\S+)?", re.I)
 _SUBJECT_PREFIX_RE = re.compile(r"^(\s*(fwd?|fw|re)\s*:|\s*-)+\s*", re.I)
 
@@ -55,68 +50,121 @@ class Project:
 def sender_note(body: str) -> str:
     """The forwarder's own words: everything above the forwarded block. Empty
     when the email is not a forward (then there is no note to read)."""
-    m = _FWD_START_RE.search(body or "")
-    return body[:m.start()].strip() if m else ""
+    m = _MARKER_RE.search((body or "").replace("\r\n", "\n"))
+    return body.replace("\r\n", "\n")[:m.start()].strip() if m else ""
 
 
-# Where an earlier message starts inside the forwarded email: another forward
-# or "Original Message" marker, Gmail's "On <date>, <name> wrote:" (often
-# wrapped over two lines), Outlook's "From: ... / Sent:" block, or ">" quoting.
-_EARLIER_RE = re.compile(
-    r"^(-{2,}\s*Forwarded message.*|Begin forwarded message.*|-{2,}\s*Original Message.*"
-    r"|On\b[^\n]*(\n[^\n]*)?wrote:\s*"
-    r"|From:[^\n]*\n\s*(Sent|Date):.*"
-    r"|>.*)$",
+# Where a message starts inside a forwarded email: a forward or "Original
+# Message" marker, Gmail's "On <date>, <name> wrote:" (often wrapped over two
+# lines), or Outlook's "From: ... / Sent:" block.
+_MARKER_RE = re.compile(
+    r"^(?P<fwd>-{2,}\s*Forwarded message.*|Begin forwarded message.*|-{2,}\s*Original Message.*)$"
+    r"|^(?P<wrote>On\b[^\n]*(?:\n[^\n]*)?wrote:)\s*$"
+    r"|^(?P<outlook>From:[^\n]*\n\s*(?:Sent|Date):.*)$",
     re.IGNORECASE | re.MULTILINE,
 )
 _HEADER_LINE_RE = re.compile(r"^\s*(From|Date|Sent|Subject|To|Cc):\s*(.*)$", re.I)
 
 
-def split_thread(body: str):
-    """(note, latest_from, latest_date, latest, earlier), all verbatim.
-    The forwarder's note; the newest message of the forwarded email, which is
-    the task; and everything older, kept as context."""
-    note = sender_note(body)
-    m = _FWD_START_RE.search(body or "")
-    if not m:
-        return note, "", "", (body or "").strip(), ""
-    lines = body[m.end():].splitlines()[1:]
-    hdr, i = {}, 0
-    if "wrote:" in m.group(0):
-        # Inline reply: the quoted message is the newest one; drop one level of ">".
-        hdr["from"] = re.sub(r"^\s*On\s+|\s*wrote:\s*$", "", m.group(0).strip())
-        lines = [re.sub(r"^> ?", "", ln) for ln in lines]
-    while i < len(lines) and (not lines[i].strip() and not hdr):
+def _header_block(lines: List[str]):
+    """Leading From/Date/Sent/Subject/To/Cc lines (wrapped ones joined) ->
+    ("From · Date", remaining lines)."""
+    hdr, last, i = {}, None, 0
+    while i < len(lines) and not lines[i].strip():
         i += 1
-    last = None
     while i < len(lines):
-        line = lines[i]
-        hm = _HEADER_LINE_RE.match(line)
+        hm = _HEADER_LINE_RE.match(lines[i])
         if hm:
             last = hm.group(1).lower()
             hdr[last] = hm.group(2).strip()
-        elif last and line.strip():
-            hdr[last] += " " + line.strip()   # a header wrapped onto the next line
+        elif last and lines[i].strip():
+            hdr[last] += " " + lines[i].strip()
         else:
             break
         i += 1
-    rest = "\n".join(lines[i:])
-    em = _EARLIER_RE.search(rest)
-    latest = (rest[:em.start()] if em else rest).strip()
-    earlier = rest[em.start():].strip() if em else ""
-    return note, hdr.get("from", ""), hdr.get("date") or hdr.get("sent", ""), latest, earlier
+    who = " · ".join(x for x in (hdr.get("from"), hdr.get("date") or hdr.get("sent")) if x)
+    return who, lines[i:]
 
 
-def story_description(sender: str, body: str, limit: int = 20000) -> str:
-    """The story text: the forwarder's note, the newest message (the task),
-    then the earlier thread as context. Nothing written here but the labels."""
-    note, frm, when, latest, earlier = split_thread(body)
-    parts = [f"Forwarded by {sender}: {note}"]
-    who = " · ".join(x for x in (frm, when) if x)
-    parts.append("## Latest message" + (f"\n{who}" if who else "") + f"\n\n{latest}")
-    if earlier:
-        parts.append(f"## Earlier in the thread\n\n{earlier}")
+def _unquote(lines: List[str]) -> List[str]:
+    """Drop one level of '>' when the text is quoted."""
+    filled = [ln for ln in lines if ln.strip()]
+    if filled and sum(ln.lstrip().startswith(">") for ln in filled) * 2 > len(filled):
+        return [re.sub(r"^\s*> ?", "", ln) for ln in lines]
+    return lines
+
+
+def parse_thread(body: str):
+    """(note, messages) from a forwarded email, all verbatim. note: the
+    forwarder's words above the forward. messages: [(who, text)], newest
+    first, one per message in the thread."""
+    body = (body or "").replace("\r\n", "\n").replace("﻿", "")
+    note = sender_note(body)
+    m = _MARKER_RE.search(body)
+    if not m:
+        return note, [("", body.strip())] if body.strip() else []
+    rest, msgs = body[m.start():], []
+    while rest:
+        mk = _MARKER_RE.match(rest)
+        if not mk:
+            break
+        after = rest[mk.end():].split("\n")[1:]
+        if mk.group("wrote"):
+            who = re.sub(r"^\s*On\s+|\s*wrote:\s*$", "", " ".join(mk.group("wrote").split()))
+            lines = _unquote(after)
+        elif mk.group("outlook"):
+            who, lines = _header_block(rest.split("\n"))
+        else:
+            who, lines = _header_block(after)
+        text = "\n".join(lines)
+        nxt = _MARKER_RE.search(text)
+        msg = (text[:nxt.start()] if nxt else text).strip()
+        if msg:
+            msgs.append((who, msg))
+        rest = text[nxt.start():] if nxt else ""
+    return note, msgs
+
+
+def _key(text: str) -> str:
+    """Same message whatever the quoting or line wrapping."""
+    return re.sub(r"[^a-z0-9]", "", re.sub(r"(?m)^\s*>+", "", text.lower()))[:300]
+
+
+def parse_description(description: str):
+    """(notes, messages) back out of a story this module wrote."""
+    notes, msgs = [], []
+    parts = re.split(r"(?m)^### (.*)$", description or "")
+    for line in parts[0].splitlines():
+        if line.startswith("Forwarded by "):
+            notes.append(line)
+    for i in range(1, len(parts) - 1, 2):
+        text = parts[i + 1].strip()
+        if text:
+            msgs.append((parts[i].strip(), text))
+    return notes, msgs
+
+
+def merge(notes: List[str], msgs, new_note: Optional[str], new_msgs):
+    """Newest first, each forward note and each message once."""
+    out_notes = ([new_note] if new_note else []) + [n for n in notes if n != new_note]
+    seen, out = set(), []
+    for who, text in list(new_msgs) + list(msgs):
+        k = _key(text)
+        if k and k not in seen:
+            seen.add(k)
+            out.append((who, text))
+    return out_notes, out
+
+
+def render(notes: List[str], msgs, limit: int = 60000) -> str:
+    parts = ["\n".join(notes)] if notes else []
+    for who, text in msgs:
+        parts.append(f"### {who or 'Message'}\n\n{text}")
     return "\n\n".join(parts)[:limit]
+
+
+def note_line(sender: str, note: str) -> str:
+    return f"Forwarded by {sender}: " + " ".join((note or "").split())
 
 
 def clean_subject(subject: str) -> str:
@@ -211,18 +259,88 @@ def taiga_client_for(instance: str):
     raise RuntimeError(f"no Taiga credentials for instance '{instance}'")
 
 
-def create_story(client, taiga_slug: str, subject: str, description: str) -> int:
-    """New user story; returns its ref (the number in the board URL)."""
-    project = client._get(f"/api/v1/projects/by_slug?slug={taiga_slug}")
-    data = json.dumps({"project": project["id"], "subject": subject,
-                       "description": description}).encode()
+def _send(client, method: str, path: str, payload: dict):
     if not client._token:
         client._login()
-    req = urllib.request.Request(client.host + "/api/v1/userstories", data=data, method="POST",
+    req = urllib.request.Request(client.host + path, data=json.dumps(payload).encode(),
+                                 method=method,
                                  headers={"Authorization": f"Bearer {client._token}",
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read())["ref"]
+        return json.loads(resp.read())
+
+
+def _project_id(client, taiga_slug: str) -> int:
+    return client._get(f"/api/v1/projects/by_slug?slug={taiga_slug}")["id"]
+
+
+def open_stories(client, taiga_slug: str) -> List[Dict]:
+    return client.open_stories(_project_id(client, taiga_slug))
+
+
+def create_story(client, taiga_slug: str, subject: str, description: str) -> int:
+    """New user story; returns its ref (the number in the board URL)."""
+    return _send(client, "POST", "/api/v1/userstories",
+                 {"project": _project_id(client, taiga_slug), "subject": subject,
+                  "description": description})["ref"]
+
+
+def update_story(client, story_id: int, note: str, new_msgs) -> int:
+    """Fold a new forward into a story: newest on top, each message once."""
+    story = client._get(f"/api/v1/userstories/{story_id}")
+    notes, msgs = parse_description(story.get("description") or "")
+    notes, msgs = merge(notes, msgs, note, new_msgs)
+    return _send(client, "PATCH", f"/api/v1/userstories/{story_id}",
+                 {"description": render(notes, msgs), "version": story["version"]})["ref"]
+
+
+_STORY_PROMPT = """A teammate forwarded an email with this note:
+<<<{note}>>>
+
+Email subject: {subject}
+
+Open stories on the board (ref: title):
+{stories}
+
+Does the note, or the subject, say this belongs on one of these existing stories?
+Answer with JSON only: {{"story": <ref>|null}}. null means a new story."""
+
+
+def find_story(stories: List[Dict], title: str, note: str,
+               llm: Optional[Callable[[str], str]] = None) -> Optional[Dict]:
+    """The open story this forward continues: same title, a story number in the
+    note, or the one the LLM picks from the list. None means a new story."""
+    by_ref = {s["ref"]: s for s in stories}
+    for s in stories:
+        if (s.get("subject") or "").strip().lower() == title.lower():
+            return s
+    m = re.search(r"(?:story|#)\s*#?(\d+)", note or "", re.I)
+    if m and int(m.group(1)) in by_ref:
+        return by_ref[int(m.group(1))]
+    if not stories:
+        return None
+    text = (llm or _llm)(_STORY_PROMPT.format(
+        note=(note or "")[:2000], subject=title,
+        stories="\n".join(f"{s['ref']}: {s.get('subject', '')}" for s in stories[:200])))
+    jm = re.search(r"\{.*\}", text or "", re.S)
+    ref = json.loads(jm.group(0)).get("story") if jm else None
+    try:
+        return by_ref.get(int(ref)) if ref is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def file_story(project: "Project", sender: str, subject: str, body: str,
+               llm: Optional[Callable[[str], str]] = None):
+    """Create or continue the story for this forward. Returns (ref, title, updated)."""
+    note, msgs = parse_thread(body)
+    title = clean_subject(subject)
+    line = note_line(sender, note)
+    client = taiga_client_for(project.taiga_instance)
+    story = find_story(open_stories(client, project.taiga_slug), title, note, llm=llm)
+    if story:
+        return update_story(client, story["id"], line, msgs), story.get("subject") or title, True
+    return create_story(client, project.taiga_slug, title, render([line], msgs)), title, False
 
 
 # ---------------------------------------------------------------- Slack
@@ -235,8 +353,8 @@ def slack_user_id(email: str) -> Optional[str]:
     return (r.get("user") or {}).get("id") if r.get("ok") else None
 
 
-def tell_slack(channel: str, forwarder: str, title: str, link: str) -> bool:
+def tell_slack(channel: str, forwarder: str, title: str, link: str, updated: bool = False) -> bool:
     from src.services.slack_notify import post
     uid = slack_user_id(forwarder)
     who = f"<@{uid}> " if uid else ""
-    return post(channel, f"{who}{title}\n{link}")
+    return post(channel, f"{who}{title}{' (updated)' if updated else ''}\n{link}")
