@@ -20,17 +20,17 @@ understand the opportunity well enough to push it with a partner.
 3. **For client-GTM** (e.g. Alonovo / George Polishner, IntegralMass / Jefferson
    Richards): frame it as funders, or a bigger ecosystem the project could plug
    into for funding or adoption. Coordinate with the client — don't go around them.
-4. **Turn it into motion** — draft the next concrete step(s) as gated Taiga tasks
-   (due date + cash tag): e.g. "research partner profile X", "warm intro to Y",
-   "draft a one-pager of the opportunity in their words." RFP-hunting is low-yield
-   for us; prefer the opportunity channels that surface inside the smaller spaces
-   we're already in.
+4. **Offer more research** — name what you could look up next (a candidate's
+   recent work, a funder's open call, who we know there). Tasks only when a
+   person asks for them. RFP-hunting is low-yield for us; prefer the
+   opportunity channels inside the smaller spaces we're already in.
 
 ## Output
 The opportunity shape in a few lines, the ideal-partner profile, any candidate
-fits already in our network, and the drafted next-step task(s).
+fits already in our network with evidence, and what more you can research.
 
 ## Don't
+- Never say what to offer, charge or say, or who should act. Facts and options only.
 - Don't name a partner the network can't support with evidence.
 - Don't write the opportunity in marketing voice — plain, our own words.
 - Client work coordinates with the client; tasks are gated and dated.

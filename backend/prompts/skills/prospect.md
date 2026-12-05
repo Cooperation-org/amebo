@@ -22,7 +22,10 @@ Facts only, one bullet each, each with its source link. No opinion, ranking word
 
 Under 400 characters per opportunity. Nothing found: "Nothing found in <scope>." and the queries' topic in a few words.
 
+After the bullets, one line: what more you can research (a named startup, person or deadline).
+
 ## Don't
 - Never write the message or an opening line.
+- Never say what to offer, bid, charge or pitch, whom to contact first, or who should do it. The team decides.
 - No general market statements, trends or sizes.
 - No invented dates, amounts or connections.
