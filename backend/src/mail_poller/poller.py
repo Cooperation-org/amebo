@@ -251,6 +251,11 @@ class Poller:
         self._authenticate = authenticate
         self._base_local = (config.imap_user.split("@", 1)[0] or "").lower()
         self.intake_sink = intake_sink or _abra_intake_sink
+        # Task-request seams; None = the real Taiga / Slack / LLM / MAIN.md.
+        self.load_projects = None
+        self.llm = None
+        self.create_story = None
+        self.tell_slack = None
 
     def _own_address_test(self, sender: str, team=()) -> Callable[[str], bool]:
         """True for our side of a thread: the sender, the allowlist, trusted
@@ -295,6 +300,45 @@ class Poller:
             logger.warning("intake sink failed for %s: %s", mid, e)
             self.repo.dead_letter("intake_sink_failed", message_id=mid, from_addr=sender,
                                   subject=subject, tag="intake", detail=str(e)[:200])
+
+    def _task_request(self, msg: Message, mid: str, sender: str, subject: str,
+                      body: str, odoo) -> Optional[str]:
+        """A forward whose note asks for a task: Taiga story on the project's
+        board, one line to the forwarder in the project's Slack channel. Runs
+        before CRM filing, which happens either way. Returns the story link."""
+        from src.mail_poller import task_request as tr
+        note = tr.sender_note(body)
+        if not note:
+            return None
+        try:
+            projects = (self.load_projects or tr.load_projects)()
+            ans = tr.interpret(note, subject, projects, llm=self.llm)
+            if not ans["task"]:
+                return None
+            project = next((p for p in projects if p.slug == ans["project"]), None)
+            if project is None:
+                self.repo.dead_letter("task_no_project", message_id=mid, from_addr=sender,
+                                      subject=subject, detail=note[:200])
+                return None
+            title = tr.clean_subject(subject)
+            description = f"Forwarded by {sender}:\n\n{body.strip()[:20000]}"
+            ref = (self.create_story or self._create_story)(project, title, description)
+            link = f"{project.board_url}?story={ref}"
+            if not (self.tell_slack or tr.tell_slack)(project.slack_channel, sender, title, link):
+                self.repo.dead_letter("task_slack_failed", message_id=mid, from_addr=sender,
+                                      subject=subject, detail=link)
+            return link
+        except Exception as e:
+            logger.exception("task request failed for %s", mid)
+            self.repo.dead_letter("task_failed", message_id=mid, from_addr=sender,
+                                  subject=subject, detail=str(e)[:200])
+            return None
+
+    @staticmethod
+    def _create_story(project, title: str, description: str) -> int:
+        from src.mail_poller import task_request as tr
+        return tr.create_story(tr.taiga_client_for(project.taiga_instance),
+                               project.taiga_slug, title, description)
 
     def process(self, msg: Message, raw_bytes: bytes = None) -> str:
         """Process one message. Returns a short status string.
@@ -358,6 +402,7 @@ class Poller:
 
         sender = parseaddr(from_hdr)[1]
         body = body_text(msg)
+        self._task_request(msg, mid, sender, subject, body, odoo)
         team_emails = getattr(odoo, "team_emails", None)
         try:
             team = team_emails() if team_emails else set()
