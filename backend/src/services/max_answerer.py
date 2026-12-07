@@ -264,7 +264,7 @@ class ClaudeMax:
     (Slack) and BlueskyAnswerer (src/services/bluesky_answerer.py) build on it."""
 
     def __init__(self, workdir: str, claude_bin: str = "claude",
-                 timeout_seconds: int = 600, max_chars: int = 4000,
+                 timeout_seconds: int = 600, max_chars: int = 40000,
                  concurrency: int = 1, per_hour: int = 120,
                  sleep_window: str = "00:00-06:00", tz: str = "America/Phoenix",
                  quiet_hours: float = 6):
