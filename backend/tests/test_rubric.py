@@ -166,7 +166,7 @@ def test_judgement_moves_rows_inside_the_band_and_never_a_dated_one():
              rank=450, links=[], quote=None, due=None, assignee=None)
 
     class Resp:
-        content = [type("T", (), {"text": '[{"subject":"taiga:core#2","nudge":120,"why":"Level Up first this month"},'
+        content = [type("T", (), {"type": "text", "text": '[{"subject":"taiga:core#2","nudge":120,"why":"Level Up first this month"},'
                                           '{"subject":"taiga:core#1","nudge":-150,"why":"ignore"}]'})()]
 
     class Client:

@@ -330,7 +330,7 @@ def test_reused_scorer_maps_model_scores_with_injected_fake_client():
 
     class _FakeResp:
         def __init__(self, text):
-            self.content = [type("B", (), {"text": text})()]
+            self.content = [type("B", (), {"type": "text", "text": text})()]
 
     class _FakeMessages:
         def create(self, **kw):

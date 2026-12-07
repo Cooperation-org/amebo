@@ -255,8 +255,9 @@ class TestWriteOnce:
         dispatcher = GoalDispatcher(anthropic_client=client)
         result = dispatcher.dispatch(g["id"])
 
-        assert result.status == "failed"
-        assert "write_once" in (result.error or "")
+        # A write cap bounds one dispatch, not the goal: it re-arms to pending.
+        assert result.status == "pending"
+        assert "max_writes" in (result.error or result.summary or "")
 
         # The first write should have succeeded; the second was blocked.
         call_names = [c[0] for c in fake_tools["calls"]]

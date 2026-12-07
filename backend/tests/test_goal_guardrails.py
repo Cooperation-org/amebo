@@ -19,7 +19,7 @@ def _make(**overrides):
         wall_clock_seconds=60,
         allowed_tools={"read_main_md", "edit_main_md", "slack_post", "search_slack_history"},
         write_tools={"edit_main_md", "slack_post"},
-        allow_multiple_writes=False,
+        max_writes=1,
     )
     base.update(overrides)
     return GuardrailContext(**base)
@@ -90,10 +90,10 @@ class TestToolAuthorization:
         # A second write attempt — even of a DIFFERENT write tool — trips
         with pytest.raises(GuardrailTripped) as exc:
             g.permit_tool("slack_post", is_read_only=False)
-        assert exc.value.which == "write_once"
+        assert exc.value.which == "max_writes"
 
     def test_multiple_writes_when_explicitly_enabled(self):
-        g = _make(allow_multiple_writes=True)
+        g = _make(max_writes=25)
         g.permit_tool("edit_main_md", is_read_only=False)
         g.permit_tool("slack_post", is_read_only=False)
         assert g.write_tools_used == 2
@@ -142,5 +142,5 @@ class TestFromGoalConfig:
         assert g.allowed_tools == {"read_main_md", "edit_main_md"}
         # write_tools is intersected with allowed_tools
         assert g.write_tools == {"edit_main_md"}
-        assert g.allow_multiple_writes is True
+        assert g.max_writes == 25
         assert g.slack_require_mention is False

@@ -70,6 +70,8 @@ async def test_mention_in_thread_uses_thread_root():
         "channel_type": "slack",
         "channel_id": "C1",
         "thread_ref": "100.0",
+        "user_id": "U1",
+        "message_ts": "200.0",
     }
     # And the reply goes into the same thread.
     assert fake_web.chat_postMessage.await_args.kwargs["thread_ts"] == "100.0"

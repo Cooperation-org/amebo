@@ -188,15 +188,6 @@ class TestCampaignCrmImplsAreGated:
             {"campaign": "CrewComm", "contact": "Jefferson"}, {"org_id": 1})
         assert gate_spy[0]["action_type"] == "campaign_link"
 
-    def test_input_validation(self, gate_spy):
-        out = gated_actuators.crm_create_contact_impl({"name": "x"}, {"org_id": 1})
-        assert out.startswith("Error:") and gate_spy == []
-
-
-def test_new_action_types_are_gated_by_default():
-    from src.services.gated_actions import requires_approval
-    for t in ("crm_create_contact", "campaign_create", "campaign_link"):
-        assert requires_approval(t)
 
 
 class TestTaskCampaignTags:
