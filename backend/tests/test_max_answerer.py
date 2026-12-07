@@ -1,6 +1,8 @@
 """amebo-max: scans, per-thread sessions, and the ✋ claim shared with the backend."""
 from __future__ import annotations
 
+import json
+
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -130,18 +132,13 @@ async def test_already_claimed_is_skipped():
 
 @pytest.mark.asyncio
 async def test_new_thread_starts_session_with_whole_thread():
-    t = __import__("time").time()
-    msgs = [{"ts": f"{t - 90:.6f}", "user": "U1", "text": "context",
-             "reactions": [{"name": ma.CLAIM_REACTION, "users": ["UBOT"]}]},
-            {"ts": f"{t - 80:.6f}", "user": "UBOT", "text": "seen"},
-            {"ts": f"{t - 70:.6f}", "user": "U2", "text": "untagged"},
-            {"ts": f"{t - 60:.6f}", "user": "U1", "text": "<@UBOT> and so?"}]
+    msgs = [{"ts": "1.0", "user": "U1", "text": "context"},
+            {"ts": "2.0", "user": "U1", "text": "<@UBOT> and so?"}]
     a = _answerer(msgs, MEMBER)
     a._run_claude = AsyncMock(side_effect=[None, "ok"])
-    assert await a.handle("C1", msgs[-1]["ts"], msgs[0]["ts"]) == "answered"
+    assert await a.handle("C1", "2.0", "1.0") == "answered"
     first, second = a._run_claude.await_args_list
-    assert first.args[0][0] == "--resume" and "context" not in first.args[1]
-    assert "untagged" in first.args[1]
+    assert first.args[0][0] == "--resume"
     assert second.args[0][0] == "--session-id" and "context" in second.args[1]
     assert first.args[2] == "C1" and second.args[2] == "C1"
 
@@ -255,10 +252,15 @@ def test_card_sessions_get_the_house_writing_style():
     assert prompt.startswith(ma.CARD_SKILL.read_text().split("---\n", 2)[-1].strip()[:40])
 
 
-def test_unseen_is_after_last_claimed_message_or_whole_thread_when_stale():
-    claim = [{"name": ma.CLAIM_REACTION, "users": ["B"]}]
-    msgs = [{"user": "U1", "ts": "100"}, {"user": "U1", "ts": "200", "reactions": claim},
-            {"user": "B", "ts": "210"}, {"user": "U2", "ts": "300"}]
-    assert [m["ts"] for m in ma.unseen(msgs, "B", 400)] == ["210", "300"]
-    assert ma.unseen(msgs, "B", 200 + ma.STALE_SECONDS + 1) == msgs
-    assert ma.unseen(msgs[:1], "B", 400) == msgs[:1]
+def test_unseen_is_what_the_session_transcript_has_not_had(tmp_path, monkeypatch):
+    monkeypatch.setattr(ma.Path, "home", lambda: tmp_path)
+    d = tmp_path / ".claude" / "projects" / "-x"
+    d.mkdir(parents=True)
+    msgs = [{"user": "U1", "ts": "100.1", "text": "a"}, {"user": "U2", "ts": "200.1", "text": "b"}]
+    (d / "S.jsonl").write_text(json.dumps({"content": ma.format_thread(msgs[:1], {}, "B")}))
+    now = __import__("time").time()
+    assert ma.session_seen_through("S", now) == "100.1"
+    assert ma.unseen(msgs, "100.1") == msgs[1:]
+    assert ma.session_seen_through("S", now + ma.STALE_SECONDS + 1) is None
+    assert ma.session_seen_through("missing", now) is None
+    assert ma.unseen(msgs, None) == msgs

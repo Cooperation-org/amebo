@@ -223,25 +223,33 @@ def format_thread(messages: List[Dict[str, Any]], names: Dict[str, str],
         text = (m.get("text") or "").replace(f"<@{bot_user_id}>", "@amebo")
         lines.append(f"{who}: {text}")
     attr = (f' channel="#{channel_name}"' if channel_name else "") \
-        + (f' latest_message="{permalink}"' if permalink else "")
+        + (f' latest_message="{permalink}"' if permalink else "") \
+        + (f' through="{messages[-1]["ts"]}"' if messages and messages[-1].get("ts") else "")
     return f"<slack_thread{attr}>\n" + "\n".join(lines) + "\n</slack_thread>"
 
 
 STALE_SECONDS = 24 * 3600
+# The transcript is JSON lines, so the prompt's quotes appear escaped.
+_THROUGH = re.compile(r'<slack_thread[^>]* through=\\?"([0-9.]+)')
 
 
-def unseen(messages: List[Dict[str, Any]], bot_user_id: str, now: float) -> List[Dict[str, Any]]:
-    """What a resumed thread session has not seen: the messages after the last
-    one amebo-max answered (its claim reaction). The whole thread when it
-    answered none, or when that answer is over STALE_SECONDS old."""
-    for i in range(len(messages) - 1, -1, -1):
-        m = messages[i]
-        if any(r.get("name") == CLAIM_REACTION and bot_user_id in r.get("users", [])
-               for r in m.get("reactions", [])):
-            if now - float(m["ts"]) > STALE_SECONDS:
-                return messages
-            return messages[i + 1:] or messages[-1:]
-    return messages
+def session_seen_through(session: str, now: float) -> Optional[str]:
+    """The ts of the newest Slack message the Claude session was given, read
+    from its own transcript. None when there is no transcript, or it was last
+    written over STALE_SECONDS ago, so the whole thread is sent again."""
+    for path in (Path.home() / ".claude" / "projects").glob(f"*/{session}.jsonl"):
+        if now - path.stat().st_mtime > STALE_SECONDS:
+            return None
+        found = _THROUGH.findall(path.read_text(errors="replace"))
+        return found[-1] if found else None
+    return None
+
+
+def unseen(messages: List[Dict[str, Any]], seen_through: Optional[str]) -> List[Dict[str, Any]]:
+    """The messages after `seen_through`; the whole thread when it is None."""
+    if not seen_through:
+        return messages
+    return [m for m in messages if float(m["ts"]) > float(seen_through)]
 
 
 def in_window(now: float, tz: str, window: str) -> bool:
@@ -690,7 +698,7 @@ class MaxAnswerer(ClaudeMax):
                 channel=channel, message_ts=messages[-1]["ts"]))["permalink"]
         except SlackApiError:
             permalink = ""
-        latest = format_thread(unseen(messages[:-1], bot_uid, time.time()) + messages[-1:],
+        latest = format_thread(unseen(messages, session_seen_through(session, time.time())),
                                names, bot_uid, channel_name, permalink)
         out = await self._run_claude(["--resume", session], latest, channel)
         if out is None:
