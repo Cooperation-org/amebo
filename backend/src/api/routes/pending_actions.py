@@ -24,6 +24,8 @@ docs/DRAFT_APPROVAL_GATE.md. This file does not edit src/api/main.py.
 
 from __future__ import annotations
 
+import asyncio
+
 import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -162,7 +164,8 @@ async def approve_pending_action(
     svc = _service()
     org_id = client["org_id"]
     try:
-        updated = svc.approve(
+        updated = await asyncio.to_thread(
+            svc.approve,
             action_id, approver=_approver_identity(client), org_id=org_id,
         )
     except PendingActionNotFound:
@@ -183,7 +186,7 @@ async def approve_pending_action(
         )
         return _to_response(updated)
 
-    executed = svc.execute_approved(action_id, org_id, executor)
+    executed = await asyncio.to_thread(svc.execute_approved, action_id, org_id, executor)
     logger.info(
         "Pending action executed: id=%s org=%s status=%s",
         action_id, org_id, executed.get("status"),

@@ -329,7 +329,8 @@ async def handle_ask(web_client, user_id, channel_id, question, private=True):
 
         # Get answer from Q&A service
         qa_service = QAService(workspace_id=workspace_id)
-        result = qa_service.answer_question(
+        result = await asyncio.to_thread(
+            qa_service.answer_question,
             question=question,
             n_context_messages=10
         )
@@ -430,7 +431,8 @@ async def process_events(client: SocketModeClient, req: SocketModeRequest):
 
             try:
                 qa_service = QAService(workspace_id=WORKSPACE_ID)
-                result = qa_service.answer_question(
+                result = await asyncio.to_thread(
+                    qa_service.answer_question,
                     question=question,
                     n_context_messages=10,
                     thread_ref=thread_ts,
@@ -448,7 +450,7 @@ async def process_events(client: SocketModeClient, req: SocketModeRequest):
                     },
                 )
 
-                response_text = _guard_answer(result['answer'])
+                response_text = await asyncio.to_thread(_guard_answer, result['answer'])
 
                 # Compact source footer, only on a message we are actually sending
                 kind, _ = _delivery(response_text)
@@ -512,7 +514,8 @@ async def handle_app_mention(team_id, channel, text, user, ts, thread_ts=None):
 
         # Get answer from Q&A service (with thread context for conversation memory).
         qa_service = QAService(workspace_id=team_id, org_id=org_id)
-        result = qa_service.answer_question(
+        result = await asyncio.to_thread(
+            qa_service.answer_question,
             question=question,
             n_context_messages=10,
             thread_ref=thread_root,
@@ -528,7 +531,7 @@ async def handle_app_mention(team_id, channel, text, user, ts, thread_ts=None):
             },
         )
 
-        response_text = _guard_answer(result['answer'])
+        response_text = await asyncio.to_thread(_guard_answer, result['answer'])
 
         # Compact source footer, only on a message we are actually sending
         kind, _ = _delivery(response_text)
@@ -631,7 +634,8 @@ async def handle_thread_reply(team_id, channel, text, user, ts, thread_ts):
         if await _claimed_by_max(web_client, instance_slug, channel, ts, thread_ts, team_id):
             return
         qa_service = QAService(workspace_id=team_id, org_id=org_id)
-        result = qa_service.answer_question(
+        result = await asyncio.to_thread(
+            qa_service.answer_question,
             question=question,
             n_context_messages=10,
             thread_ref=thread_ts,

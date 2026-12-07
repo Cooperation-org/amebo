@@ -33,7 +33,7 @@ class AbraConnection:
             return
 
         try:
-            cls._pool = psycopg2.pool.SimpleConnectionPool(minconn, maxconn, abra_url)
+            cls._pool = psycopg2.pool.ThreadedConnectionPool(minconn, maxconn, abra_url)
             logger.info("Abra database connection pool initialized")
         except Exception as e:
             logger.warning(f"Could not connect to abra database: {e}")

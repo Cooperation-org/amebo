@@ -8,6 +8,8 @@ import psycopg2
 from psycopg2 import pool, extras
 from dotenv import load_dotenv
 import logging
+import threading
+import time
 
 # Load environment variables
 load_dotenv()
@@ -20,7 +22,11 @@ class DatabaseConnection:
     Manages PostgreSQL database connections with connection pooling.
     """
 
+    # Threaded: request handlers, the goal scheduler and Slack answers run
+    # blocking work in worker threads (asyncio.to_thread), which share this pool.
     _connection_pool = None
+    _init_lock = threading.Lock()
+    GETCONN_WAIT_SECONDS = 15
 
     @classmethod
     def initialize_pool(cls, minconn=2, maxconn=20):
@@ -30,21 +36,26 @@ class DatabaseConnection:
         from their __init__ stop replacing the live pool on every
         construction.
         """
-        if cls._connection_pool is not None:
-            return
+        with cls._init_lock:
+            if cls._connection_pool is not None:
+                return
+            cls._create_pool(minconn, maxconn)
+
+    @classmethod
+    def _create_pool(cls, minconn, maxconn):
         try:
             # Try DATABASE_URL first (Heroku/Cloud style)
             database_url = os.getenv('DATABASE_URL')
 
             if database_url:
-                cls._connection_pool = psycopg2.pool.SimpleConnectionPool(
+                cls._connection_pool = psycopg2.pool.ThreadedConnectionPool(
                     minconn,
                     maxconn,
                     database_url
                 )
             else:
                 # Fall back to individual components
-                cls._connection_pool = psycopg2.pool.SimpleConnectionPool(
+                cls._connection_pool = psycopg2.pool.ThreadedConnectionPool(
                     minconn,
                     maxconn,
                     host=os.getenv('DB_HOST', 'localhost'),
@@ -71,11 +82,19 @@ class DatabaseConnection:
         if cls._connection_pool is None:
             cls.initialize_pool()
 
-        try:
-            return cls._connection_pool.getconn()
-        except Exception as e:
-            logger.error(f"Failed to get connection from pool: {e}")
-            raise
+        # All connections in use: wait for one to come back rather than fail.
+        deadline = time.monotonic() + cls.GETCONN_WAIT_SECONDS
+        while True:
+            try:
+                return cls._connection_pool.getconn()
+            except pool.PoolError as e:
+                if time.monotonic() >= deadline:
+                    logger.error(f"Failed to get connection from pool: {e}")
+                    raise
+                time.sleep(0.1)
+            except Exception as e:
+                logger.error(f"Failed to get connection from pool: {e}")
+                raise
 
     @classmethod
     def return_connection(cls, connection):

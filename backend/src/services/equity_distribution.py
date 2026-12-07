@@ -31,10 +31,10 @@ logger = logging.getLogger(__name__)
 # Credentials are derived from environment; if not set we fall back to the
 # govkit service account credentials (TAIGA_USERNAME / TAIGA_PASSWORD are
 # earnkit-managed and shared with GovKit's DB for exactly this kind of S2S access).
-_GOVKIT_DB_POOL: Optional[pool.SimpleConnectionPool] = None
+_GOVKIT_DB_POOL: Optional[pool.ThreadedConnectionPool] = None
 
 
-def _govkit_pool() -> pool.SimpleConnectionPool:
+def _govkit_pool() -> pool.ThreadedConnectionPool:
     global _GOVKIT_DB_POOL
     if _GOVKIT_DB_POOL is None:
         host = os.getenv("GOVKIT_DB_HOST", "10.0.0.100")
@@ -42,7 +42,7 @@ def _govkit_pool() -> pool.SimpleConnectionPool:
         dbname = os.getenv("GOVKIT_DB_NAME", "govkit")
         user = os.getenv("GOVKIT_DB_USER", "govkit")
         password = os.getenv("GOVKIT_DB_PASSWORD", "govkit")
-        _GOVKIT_DB_POOL = psycopg2.pool.SimpleConnectionPool(1, 5,
+        _GOVKIT_DB_POOL = psycopg2.pool.ThreadedConnectionPool(1, 5,
             host=host, port=port, dbname=dbname, user=user, password=password)
     return _GOVKIT_DB_POOL
 

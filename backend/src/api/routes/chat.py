@@ -6,6 +6,7 @@ The agentic loop (tool calls, knowledge search) happens server-side.
 Thread context is maintained by ConversationManager.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -131,7 +132,8 @@ async def chat_message(req: ChatRequest, current_user: dict = Depends(get_curren
         full_tools=is_admin,
     )
 
-    result = qa_service.answer_question(
+    result = await asyncio.to_thread(
+        qa_service.answer_question,
         question=req.message,
         thread_ref=session_id,
         source_type="web",
@@ -268,7 +270,8 @@ async def public_chat_message(req: PublicChatRequest):
         org_context=org_context,
         principal=principal,
     )
-    result = qa_service.answer_question(
+    result = await asyncio.to_thread(
+        qa_service.answer_question,
         question=req.message,
         thread_ref=session_id,
         source_type="web",

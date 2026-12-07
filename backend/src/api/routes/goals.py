@@ -23,6 +23,8 @@ explicit "update title/description" endpoint when there is a real need.
 
 from __future__ import annotations
 
+import asyncio
+
 import json
 import logging
 import os
@@ -582,7 +584,7 @@ async def dispatch_goal_now(
     anthropic_client = get_llm_client()
 
     dispatcher = GoalDispatcher(anthropic_client=anthropic_client)
-    result = dispatcher.dispatch(goal_id)
+    result = await asyncio.to_thread(dispatcher.dispatch, goal_id)
     return DispatchResultResponse(
         goal_id=result.goal_id,
         status=result.status,

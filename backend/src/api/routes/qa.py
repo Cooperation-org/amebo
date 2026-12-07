@@ -2,6 +2,7 @@
 Q&A routes - ask questions against Slack + documents
 """
 
+import asyncio
 from fastapi import APIRouter, HTTPException, status, Depends
 from psycopg2 import extras
 import logging
@@ -50,7 +51,8 @@ async def ask_question(
         qa_service = QAService(workspace_id=workspace_id or "TJ5RZJT52")
         
         try:
-            result = qa_service.answer_question(
+            result = await asyncio.to_thread(
+                qa_service.answer_question,
                 question=request.question,
                 n_context_messages=request.max_sources,
                 channel_filter=request.channel_filter,

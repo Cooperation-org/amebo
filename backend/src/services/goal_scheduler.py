@@ -101,7 +101,8 @@ class GoalScheduler:
     async def _run(self):
         while not self._stopped.is_set():
             try:
-                self.tick()
+                # A tick runs whole LLM dispatches; keep it off the event loop.
+                await asyncio.to_thread(self.tick)
             except Exception:
                 logger.exception("GoalScheduler tick failed")
             try:
