@@ -99,12 +99,12 @@ def test_today_is_valid_deadline():
     assert _valid_due_date(today) is True
 
 
-def test_argv_argv_order_is_status_then_optional():
+def test_argv_argv_order_is_status_then_optional(monkeypatch):
     """The mcp-taiga create subcommand requires `project SUBJECT` before any
     flags. Lock that order in so a refactor can't silently break it."""
     future = (date.today() + timedelta(days=2)).strftime("%Y-%m-%d")
     argv = _argv_for_create(
-        monkeypatch=__import__("pytest").MonkeyPatch(),
+        monkeypatch=monkeypatch,
         deadline=future,
         status="In Progress",
     )
