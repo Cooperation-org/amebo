@@ -227,6 +227,16 @@ def format_thread(messages: List[Dict[str, Any]], names: Dict[str, str],
     return f"<slack_thread{attr}>\n" + "\n".join(lines) + "\n</slack_thread>"
 
 
+def since_last_reply(messages: List[Dict[str, Any]], bot_user_id: str) -> List[Dict[str, Any]]:
+    """The messages after amebo's last reply in the thread; the resumed
+    session already holds everything up to and including that reply."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m.get("user") == bot_user_id or m.get("bot_id"):
+            return messages[i + 1:] or messages[-1:]
+    return messages
+
+
 def in_window(now: float, tz: str, window: str) -> bool:
     """True if `now` (epoch) falls in "HH:MM-HH:MM" local time in `tz`; the
     window may cross midnight."""
@@ -656,7 +666,8 @@ class MaxAnswerer(ClaudeMax):
         return names
 
     async def _ask_claude(self, web: AsyncWebClient, session: str, channel: str, messages, names, bot_uid) -> str:
-        """Resume the thread's session with the newest message, or start it
+        """Resume the thread's session with every message since amebo's last
+        reply (people talk in a thread without tagging amebo), or start it
         with the whole thread."""
         try:
             channel_name = (await web.conversations_info(channel=channel))["channel"]["name"]
@@ -667,7 +678,8 @@ class MaxAnswerer(ClaudeMax):
                 channel=channel, message_ts=messages[-1]["ts"]))["permalink"]
         except SlackApiError:
             permalink = ""
-        latest = format_thread(messages[-1:], names, bot_uid, channel_name, permalink)
+        latest = format_thread(since_last_reply(messages, bot_uid), names, bot_uid,
+                               channel_name, permalink)
         out = await self._run_claude(["--resume", session], latest, channel)
         if out is None:
             whole = format_thread(messages, names, bot_uid, channel_name, permalink)

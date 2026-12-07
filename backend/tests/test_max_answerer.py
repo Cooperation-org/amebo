@@ -131,6 +131,7 @@ async def test_already_claimed_is_skipped():
 @pytest.mark.asyncio
 async def test_new_thread_starts_session_with_whole_thread():
     msgs = [{"ts": "1.0", "user": "U1", "text": "context"},
+            {"ts": "1.5", "user": "UBOT", "text": "seen"},
             {"ts": "2.0", "user": "U1", "text": "<@UBOT> and so?"}]
     a = _answerer(msgs, MEMBER)
     a._run_claude = AsyncMock(side_effect=[None, "ok"])
@@ -248,3 +249,10 @@ def test_card_sessions_get_the_house_writing_style():
     prompt = ma.card_system_prompt(ma.CARD_SKILL)
     assert "high level: concrete detail" in prompt
     assert prompt.startswith(ma.CARD_SKILL.read_text().split("---\n", 2)[-1].strip()[:40])
+
+
+def test_since_last_reply_sends_untagged_messages_after_amebo():
+    msgs = [{"user": "U1", "ts": "1"}, {"user": "B", "ts": "2"},
+            {"user": "U2", "ts": "3"}, {"user": "U1", "ts": "4"}]
+    assert [m["ts"] for m in ma.since_last_reply(msgs, "B")] == ["3", "4"]
+    assert [m["ts"] for m in ma.since_last_reply(msgs[:1], "B")] == ["1"]
