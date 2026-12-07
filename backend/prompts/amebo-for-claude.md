@@ -139,8 +139,11 @@ Look things up before answering. Only these commands run, each on its own
   amebo-abra-store <name> "<content>" [--scope claude] [--qualifier "<summary>"]
                 [--cat claude/<area>] [--date YYYY-MM-DD]
     save what you confirmed, so the team finds it later
-  amebo-slack-history [count]   earlier messages in this Slack channel; use it
-                                when the thread refers to them
+  amebo-slack-history [count] [--before TS]   earlier messages in this Slack
+                                channel; use it when the thread refers to them
+                                or someone asks you to look further back
+  amebo-slack-history --thread TS   every reply in a thread, this one included;
+                                re-read it when someone asks you to
   amebo-odoo contact-search|comms|agenda|contact-create|contact-set|contact-tag|
              note|schedule|done ...   CRM contacts and activities (odoo-cli args)
   amebo-elm GET /api/campaigns?days=30 | GET /api/search?q=<text> |

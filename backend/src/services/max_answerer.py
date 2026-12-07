@@ -227,12 +227,19 @@ def format_thread(messages: List[Dict[str, Any]], names: Dict[str, str],
     return f"<slack_thread{attr}>\n" + "\n".join(lines) + "\n</slack_thread>"
 
 
-def since_last_reply(messages: List[Dict[str, Any]], bot_user_id: str) -> List[Dict[str, Any]]:
-    """The messages after amebo's last reply in the thread; the resumed
-    session already holds everything up to and including that reply."""
+STALE_SECONDS = 24 * 3600
+
+
+def unseen(messages: List[Dict[str, Any]], bot_user_id: str, now: float) -> List[Dict[str, Any]]:
+    """What a resumed thread session has not seen: the messages after the last
+    one amebo-max answered (its claim reaction). The whole thread when it
+    answered none, or when that answer is over STALE_SECONDS old."""
     for i in range(len(messages) - 1, -1, -1):
         m = messages[i]
-        if m.get("user") == bot_user_id or m.get("bot_id"):
+        if any(r.get("name") == CLAIM_REACTION and bot_user_id in r.get("users", [])
+               for r in m.get("reactions", [])):
+            if now - float(m["ts"]) > STALE_SECONDS:
+                return messages
             return messages[i + 1:] or messages[-1:]
     return messages
 
@@ -577,10 +584,15 @@ class MaxAnswerer(ClaudeMax):
                       thread_root: str) -> str:
         auth = await web.auth_test()
         bot_uid, bot_team = auth["user_id"], auth["team_id"]
-        replies = await web.conversations_replies(
-            channel=channel, ts=thread_root, limit=200)
-        messages = [m for m in replies.get("messages", [])
-                    if float(m.get("ts", 0)) <= float(ts)]
+        messages, cursor = [], None
+        while True:
+            page = await web.conversations_replies(
+                channel=channel, ts=thread_root, limit=200, cursor=cursor)
+            messages += page.get("messages", [])
+            cursor = (page.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                break
+        messages = [m for m in messages if float(m.get("ts", 0)) <= float(ts)]
         msg = next((m for m in messages if m.get("ts") == ts), None)
         if not msg:
             return "skip: message not found in thread"
@@ -666,9 +678,9 @@ class MaxAnswerer(ClaudeMax):
         return names
 
     async def _ask_claude(self, web: AsyncWebClient, session: str, channel: str, messages, names, bot_uid) -> str:
-        """Resume the thread's session with every message since amebo's last
-        reply (people talk in a thread without tagging amebo), or start it
-        with the whole thread."""
+        """Resume the thread's session with the messages it has not seen
+        (people talk in a thread without tagging amebo), or start it with the
+        whole thread."""
         try:
             channel_name = (await web.conversations_info(channel=channel))["channel"]["name"]
         except SlackApiError:
@@ -678,8 +690,8 @@ class MaxAnswerer(ClaudeMax):
                 channel=channel, message_ts=messages[-1]["ts"]))["permalink"]
         except SlackApiError:
             permalink = ""
-        latest = format_thread(since_last_reply(messages, bot_uid), names, bot_uid,
-                               channel_name, permalink)
+        latest = format_thread(unseen(messages[:-1], bot_uid, time.time()) + messages[-1:],
+                               names, bot_uid, channel_name, permalink)
         out = await self._run_claude(["--resume", session], latest, channel)
         if out is None:
             whole = format_thread(messages, names, bot_uid, channel_name, permalink)

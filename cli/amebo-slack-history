@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """amebo-slack-history — recent messages in the Slack channel amebo-max is answering in.
 
-Usage: amebo-slack-history [count]     (default 30, max 200)
+Usage: amebo-slack-history [count] [--before TS]   channel messages, newest
+       first page; --before pages further back (TS from an earlier line)
+       amebo-slack-history --thread TS             every reply in that thread
 
 The channel comes only from $AMEBO_MAX_CHANNEL, which amebo-max sets for the
 one Claude turn it runs, so the caller cannot point it at another channel.
@@ -35,8 +37,28 @@ def main():
     channel = os.environ.get("AMEBO_MAX_CHANNEL")
     if not channel:
         sys.exit("no channel: only works inside an amebo-max answer")
-    count = min(int(sys.argv[1]) if len(sys.argv) > 1 else 30, 200)
-    msgs = list(reversed(call("conversations.history", channel=channel, limit=count)["messages"]))
+    args = sys.argv[1:]
+    opt = {}
+    for flag in ("--before", "--thread"):
+        if flag in args:
+            k = args.index(flag)
+            opt[flag] = args[k + 1]
+            del args[k:k + 2]
+    count = min(int(args[0]) if args else 30, 200)
+    if "--thread" in opt:
+        msgs, cursor = [], ""
+        while True:
+            page = call("conversations.replies", channel=channel, ts=opt["--thread"],
+                        limit=200, cursor=cursor)
+            msgs += page["messages"]
+            cursor = (page.get("response_metadata") or {}).get("next_cursor")
+            if not cursor:
+                break
+    else:
+        params = {"channel": channel, "limit": count}
+        if "--before" in opt:
+            params["latest"] = opt["--before"]
+        msgs = list(reversed(call("conversations.history", **params)["messages"]))
     names = {}
     for m in msgs:
         uid = m.get("user")
@@ -46,7 +68,7 @@ def main():
         who = names.get(uid, "amebo" if m.get("bot_id") else "someone")
         when = datetime.fromtimestamp(float(m["ts"]), timezone.utc).strftime("%Y-%m-%d %H:%M")
         replies = f" [{m['reply_count']} replies]" if m.get("reply_count") else ""
-        print(f"{when} {who}: {m.get('text', '')}{replies}")
+        print(f"{when} ts={m['ts']} {who}: {m.get('text', '')}{replies}")
 
 
 if __name__ == "__main__":
