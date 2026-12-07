@@ -1,6 +1,6 @@
 ---
 name: contact-ask
-description: For one CRM card or contact, work out exactly what the opportunity is, the one concrete thing to do, and the one ask that is relevant to that person and worth their time. Use on a research row, a contact reached from research, or any card where it is not clear what to do.
+description: For one CRM card or contact, find the facts that show what the opportunity is and what would be relevant to that person and worth their time. The card gets facts only, never an instruction to the reader. Use on a research row, a contact reached from research, or any card where the opportunity is not clear.
 ---
 Project owner: "what is the thing to DO?" · "dive deeper into what exactly is opportunity or ask" · "how make best use of their time, what we ask that is ACTUALLY RELEVANT to them" · "there has to be really critical steps not just throw everything at the fan."
 
@@ -29,10 +29,13 @@ Project owner: "bullet points facts exactly. I WILL INTERPRET THEM" · "DO NOT G
 
 The card shows only facts, one bullet each, each with its source link, plus links. No opinion, judgement, recommendation, reasoning, "the real risk", "worth pursuing", "holds", or account of how you found it. The reader draws the conclusions.
 
-- **Do:** one outreach: the named person and the channel. Or "Nothing yet".
-- Then the facts that bear on it, one bullet each with its source link: their role now, their stated need or deadline, the tender or call, who in our contacts knows them (with the message or meeting), what of ours matches (link).
+Project owner: "I will NEVER work with a tool that has AI telling me what to do, it should however surface useful facts."
+
+- **Contact:** the person, their role now, and the routes on record: email, LinkedIn, the last thread or meeting with its date. Facts, not a step.
+- Then the facts that bear on it, one bullet each with its source link: their stated need or deadline, the tender or call, who in our contacts knows them (with the message or meeting), what of ours matches (link). No need found: say "No stated need found" as a fact.
 - **Not known:** facts you could not find, one bullet each.
-- **Question:** one, only if the answer changes what to do. It must stand alone.
+
+No line tells the reader what to do: no "Do:", "Ask:", "Angle:", "Next step", no imperative verbs (email, message, ask, propose, check), no recommended ask, no question to the reader.
 
 Under 150 words. Steps 1 to 9 are how you decide; none of that goes on the card.
 
