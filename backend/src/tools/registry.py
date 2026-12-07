@@ -509,10 +509,11 @@ register_tool(Tool(
 register_tool(Tool(
     name="abra",
     description=(
-        "Query the abra knowledge base CLI. Supports: search <query>, "
+        "The abra knowledge base CLI (can write). Reads: search <query>, "
         "about <name>, who <topic>, related <name>, hot (priority items), "
-        "refs (reference docs). Use for structured lookups (who/related/hot/"
-        "refs) that plain document search does not cover."
+        "refs (reference docs), for structured lookups plain document search "
+        "does not cover. Writes: store <name> \"<content>\" and other abra "
+        "subcommands."
     ),
     input_schema={
         "type": "object",
@@ -529,7 +530,8 @@ register_tool(Tool(
         "required": ["command"]
     },
     execute=_exec_abra,
-    is_read_only=True,
+    # Passes any abra subcommand, including store: not read-only.
+    is_read_only=False,
     category="knowledge",
 ))
 

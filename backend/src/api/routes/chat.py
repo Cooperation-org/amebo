@@ -12,7 +12,7 @@ import os
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from typing import Any, Dict, Optional
 
@@ -305,10 +305,13 @@ class DocUploadRequest(BaseModel):
 
 
 @router.post("/documents")
-async def upload_document(req: DocUploadRequest):
+async def upload_document(req: DocUploadRequest, request: Request):
     """
     Add a document to an instance's knowledge base.
     Generates embedding and stores in abra_content with the instance's org_id.
+    An external caller (signed-in user or API key, set by the auth gate) must
+    belong to the instance's org; loopback callers on this host, such as
+    Changemaker, are trusted by the gate and carry no caller.
     """
     instance_repo = InstanceRepo()
     instance = instance_repo.get_by_slug(req.instance_slug)
@@ -318,6 +321,10 @@ async def upload_document(req: DocUploadRequest):
     org_id = instance.get('org_id')
     if not org_id:
         raise HTTPException(status_code=400, detail="Instance has no org_id — cannot store documents")
+
+    caller = getattr(request.state, "user", None) or getattr(request.state, "service_client", None)
+    if caller is not None and caller.get("org_id") != org_id:
+        raise HTTPException(status_code=403, detail="Not a member of this instance's org")
 
     if not req.content.strip():
         raise HTTPException(status_code=400, detail="Content cannot be empty")

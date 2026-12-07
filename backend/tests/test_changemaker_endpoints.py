@@ -431,3 +431,24 @@ class TestAdminGetsFullTools:
 
     def test_member_does_not(self, client, app):
         assert self._run(client, app, "member") is False
+
+
+def test_upload_document_refuses_a_caller_from_another_org(app, client):
+    from starlette.middleware.base import BaseHTTPMiddleware
+
+    class _Caller(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            request.state.user = {"user_id": 7, "org_id": 99}
+            return await call_next(request)
+
+    app.user_middleware.insert(0, __import__("starlette.middleware", fromlist=["Middleware"]).Middleware(_Caller))
+    app.middleware_stack = app.build_middleware_stack()
+    try:
+        with patch("src.api.routes.chat.InstanceRepo") as IR:
+            IR.return_value.get_by_slug.return_value = {"slug": "x", "org_id": 42}
+            resp = client.post("/api/chat/documents",
+                               json={"instance_slug": "x", "title": "t", "content": "hello"})
+        assert resp.status_code == 403
+    finally:
+        app.user_middleware.pop(0)
+        app.middleware_stack = app.build_middleware_stack()

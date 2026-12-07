@@ -45,7 +45,7 @@ FREE_ACTIONS: Set[str] = {
     "search_knowledge_base",
     "search_slack_history",
     "lookup_contact",
-    "abra",
+    "abra",           # can also `abra store`: internal, reversible knowledge
     "http_fetch",
     "web_search",     # external search query only; no org data leaves
     "web_research",   # same — You.com research with citations

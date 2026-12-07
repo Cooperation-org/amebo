@@ -23,6 +23,25 @@ from src.api.middleware.auth import get_current_user
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+ROLES = ("owner", "admin", "member", "viewer")
+
+
+async def require_team_admin(current_user: dict = Depends(get_current_user)) -> dict:
+    """Only owners and admins manage the team."""
+    if current_user.get("role") not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Only owners and admins can manage the team.")
+    return current_user
+
+
+def _refuse_owner_target_unless_owner(cur, user_id: int, current_user: dict) -> None:
+    """An admin cannot change, deactivate or delete an owner."""
+    cur.execute("SELECT role FROM platform_users WHERE user_id = %s AND org_id = %s",
+                (user_id, current_user.get("org_id")))
+    row = cur.fetchone()
+    role = (row["role"] if isinstance(row, dict) else row[0]) if row else None
+    if role == "owner" and current_user.get("role") != "owner":
+        raise HTTPException(status_code=403, detail="Only owners can change an owner.")
+
 
 @router.get("/members")
 async def get_team_members(current_user: dict = Depends(get_current_user)):
@@ -68,7 +87,7 @@ async def get_team_members(current_user: dict = Depends(get_current_user)):
 @router.post("/invite", response_model=InviteUserResponse)
 async def invite_user(
     request: InviteUserRequest,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_team_admin)
 ):
     """Invite a new user to the organization"""
     conn = DatabaseConnection.get_connection()
@@ -191,7 +210,7 @@ async def invite_user(
 @router.put("/members/{user_id}/activate")
 async def activate_user(
     user_id: int,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_team_admin)
 ):
     """Reactivate a deactivated user"""
     conn = DatabaseConnection.get_connection()
@@ -254,7 +273,7 @@ class RoleUpdateRequest(BaseModel):
 async def update_user_role(
     user_id: int,
     request: RoleUpdateRequest,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_team_admin)
 ):
     """Update a user's role"""
     role = request.role
@@ -286,6 +305,7 @@ async def update_user_role(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="User not found"
                 )
+            _refuse_owner_target_unless_owner(cur, user_id, current_user)
             
             # Update role
             cur.execute("""
@@ -327,7 +347,7 @@ async def update_user_role(
 @router.put("/members/{user_id}/deactivate")
 async def deactivate_user(
     user_id: int,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_team_admin)
 ):
     """Deactivate a user (soft delete)"""
     conn = DatabaseConnection.get_connection()
@@ -344,6 +364,7 @@ async def deactivate_user(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="User not found or already inactive"
                 )
+            _refuse_owner_target_unless_owner(cur, user_id, current_user)
             
             # Deactivate user
             cur.execute("""
@@ -385,7 +406,7 @@ async def deactivate_user(
 @router.delete("/members/{user_id}")
 async def delete_user(
     user_id: int,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_team_admin)
 ):
     """Permanently delete a user"""
     conn = DatabaseConnection.get_connection()
@@ -402,6 +423,7 @@ async def delete_user(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="User not found"
                 )
+            _refuse_owner_target_unless_owner(cur, user_id, current_user)
             
             # Log the deletion before removing
             cur.execute("""
@@ -458,7 +480,7 @@ class InviteLinkResponse(BaseModel):
 @router.post("/invite-link", response_model=InviteLinkResponse)
 async def create_invite_link(
     request: InviteLinkRequest,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_team_admin),
 ):
     """
     Mint a one-time SSO invite link for this org. Owner/admin only.
@@ -467,8 +489,10 @@ async def create_invite_link(
     the invitee clicks it and signs in, the callback admits them into this org
     (active, with the given role) and consumes the invite. No temp passwords.
     """
-    if current_user.get("role") not in ("owner", "admin"):
-        raise HTTPException(status_code=403, detail="Only owners/admins can create invite links.")
+    if request.role not in ROLES:
+        raise HTTPException(status_code=400, detail=f"Role must be one of: {', '.join(ROLES)}")
+    if request.role == "owner" and current_user.get("role") != "owner":
+        raise HTTPException(status_code=403, detail="Only owners can invite an owner.")
 
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
