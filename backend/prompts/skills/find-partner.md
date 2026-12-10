@@ -31,6 +31,6 @@ fits already in our network with evidence, and what more you can research.
 
 ## Don't
 - Never say what to offer, charge or say, or who should act. Facts and options only.
-- Don't name a partner the network can't support with evidence.
+- Don't name a partner the network can't support with evidence: a meeting, their message, an email exchange, a teammate's words. An agent's note is a guess, not evidence. Tagged Do Not Contact in the CRM: never name them.
 - Don't write the opportunity in marketing voice — plain, our own words.
 - Client work coordinates with the client; tasks are gated and dated.

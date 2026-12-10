@@ -46,3 +46,4 @@ A person who may have moved gets one line first. Then up to 3 lines, best first.
 - Don't make up reminders, follow-up dates or deadlines.
 - Name the person or say "they". Never he or she.
 - No guessing at what a person wants or can do. Say what you could not verify.
+- Tagged Do Not Contact (`amebo-odoo contact-search <name>`): stop and say so; no list, no opportunities.
