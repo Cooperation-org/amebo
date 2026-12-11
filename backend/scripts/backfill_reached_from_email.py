@@ -1,8 +1,14 @@
 # One-off, run 2026-12-11 on linkedtrust_crm: cards with a filed email but no contacted date.
-# Dry run by default; --write to apply. Needs ODOO_* env; o.py = an XML-RPC helper defining x().
+# Dry run by default; --write to apply. Needs ODOO_* env
 
 import sys, collections, json
-exec(open('o.py').read())
+import xmlrpc.client, os
+url=os.environ.get('ODOO_URL','http://localhost:8069'); db=os.environ.get('ODOO_DB','linkedtrust_crm'); user=os.environ.get('ODOO_USER','admin')
+pwd=os.environ.get('ODOO_API_KEY') or os.environ['ODOO_PASSWORD']
+uid=xmlrpc.client.ServerProxy(url+'/xmlrpc/2/common').authenticate(db,user,pwd,{})
+M=xmlrpc.client.ServerProxy(url+'/xmlrpc/2/object',allow_none=True)
+def x(model,meth,*a,**k): return M.execute_kw(db,uid,pwd,model,meth,list(a),k)
+
 DRY = '--write' not in sys.argv
 msgs = x('mail.message','search_read',['|',['model','=','crm.lead'],['model','=','res.partner'],['message_type','=','email']],fields=['model','res_id','date'])
 lead_ids = {m['res_id'] for m in msgs if m['model']=='crm.lead'}
