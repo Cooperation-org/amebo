@@ -114,6 +114,11 @@ Resolver.resolve(message) -> Match(partner_id, ...) | None
 A new `odoo-cli log <partner> <subject> <body>` verb doing `message_post`
 (message_type='email', subtype mail.mt_comment) onto the matched contact.
 
+Then the email counts as the touch (2026-12-11): every CRM card for that
+address, in any campaign, gets the sent date as its contacted date, and a card
+still in the first stage moves to the second (`OdooClient.mark_reached`).
+Before this, filed emails sat in the chatter while the cards read as untouched.
+
 ## Resolution order (first hit wins)
 0. **Sender auth (Step 0)** — `From:` allowlisted + DKIM/SPF pass, else
    dead-letter (security). Runs before everything. (see Security above)

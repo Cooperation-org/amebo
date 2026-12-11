@@ -111,6 +111,37 @@ class OdooClient:
                         {"fields": ["id"], "limit": 1, "order": "write_date desc"})
         return rows[0]["id"] if rows else None
 
+    def mark_reached(self, email: str, date: str) -> list:
+        """An email with this address was filed: every card for the address
+        (any campaign, any duplicate) carries the contacted date, and a card
+        still in the first stage moves to the next one. Without this the email
+        sat in the chatter while the card still read as untouched, and Next
+        offered the person again. Returns the card ids written."""
+        self._connect()
+        if getattr(self, "_lead_fields", None) is None:
+            self._lead_fields = set(self._kw("crm.lead", "fields_get", [], {"attributes": ["type"]}))
+            self._stages = self._kw("crm.stage", "search_read", [[]],
+                                    {"fields": ["id"], "order": "sequence, id"})
+        field = "last_outreach_date" if "last_outreach_date" in self._lead_fields else (
+            "x_last_contacted" if "x_last_contacted" in self._lead_fields else None)
+        first = self._stages[0]["id"] if self._stages else None
+        second = self._stages[1]["id"] if len(self._stages) > 1 else None
+        rows = self._kw("crm.lead", "search_read",
+                        [["|", ("email_normalized", "=", email.lower()),
+                          ("partner_id.email", "=ilike", email)]],
+                        {"fields": ["id", "stage_id"] + ([field] if field else [])})
+        written = []
+        for r in rows:
+            vals = {}
+            if field and (r.get(field) or "")[:10] < date[:10]:
+                vals[field] = date[:10]
+            if first and second and r.get("stage_id") and r["stage_id"][0] == first:
+                vals["stage_id"] = second
+            if vals:
+                self._kw("crm.lead", "write", [[r["id"]], vals])
+                written.append(r["id"])
+        return written
+
     def post_on_lead(self, lead_id: int, subject: str, body: str,
                      message_type: str = "email") -> int:
         return self._post("crm.lead", lead_id, subject, body, message_type)

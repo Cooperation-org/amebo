@@ -106,6 +106,27 @@ def test_files_onto_existing_contact():
     assert "<abc@x>" in repo.seen
 
 
+def test_filed_email_marks_the_person_reached():
+    """An email filed in the CRM is the touch: the address's cards get the sent date."""
+    class Marking(FakeOdoo):
+        reached = []
+        def mark_reached(self, email_, date_):
+            self.reached.append((email_, date_))
+            return [1]
+    odoo = Marking(leads={"client@acme.com": 7})
+    assert poller(odoo=odoo).process(msg(extra="Date: Tue, 09 Dec 2026 10:00:00 -0800\n")) == "filed"
+    assert odoo.reached == [("client@acme.com", "2026-12-09")]
+
+
+def test_mark_reached_failure_still_files():
+    class Broken(FakeOdoo):
+        def mark_reached(self, email_, date_):
+            raise RuntimeError("down")
+    odoo = Broken(partners={"client@acme.com": 88})
+    assert poller(odoo=odoo).process(msg()) == "filed"
+    assert odoo.posts
+
+
 def test_creates_contact_when_unknown_to():
     odoo = FakeOdoo()
     p = poller(odoo=odoo)

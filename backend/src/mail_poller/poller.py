@@ -16,13 +16,21 @@ import re
 import subprocess
 from datetime import date
 from email.message import Message
-from email.utils import getaddresses, parseaddr
+from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from typing import Callable, List, Optional
 
 from src.mail_poller.sender_auth import authenticate as _authenticate
 from src.mail_poller.sender_auth import auth_results_from_message
 
 logger = logging.getLogger(__name__)
+
+
+def _sent_on(msg) -> str:
+    """The day the email was sent, from its Date header; today when it has none."""
+    try:
+        return parsedate_to_datetime(msg.get("Date", "")).date().isoformat()
+    except Exception:
+        return date.today().isoformat()
 
 # Stable service identity for this writer. Used as the provenance/trust signal so
 # a poller-written record is distinguishable from a human edit. When the poller
@@ -453,6 +461,14 @@ class Poller:
                     partner_id = odoo.create_partner(_name_for(msg, target), target)
                     created = True
                 odoo.post_message(partner_id, subject, text)
+            # The email is the touch: every card for this person reads as reached.
+            # A failure here leaves the email filed, so it is logged, not dead-lettered.
+            mark = getattr(odoo, "mark_reached", None)
+            if mark:
+                try:
+                    mark(target, _sent_on(msg))
+                except Exception:
+                    logger.exception("filed %s but could not mark %s reached", mid, target)
         except Exception as e:
             logger.exception("CRM write failed for %s (team=%s)", mid, team or "-")
             self.repo.dead_letter("crm_write_failed", message_id=mid, from_addr=sender,
