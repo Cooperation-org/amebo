@@ -1771,3 +1771,10 @@ staying pure is worth keeping.
 
 Sits after the source registry and the rubric object. Empty-page design is an
 open question for Golda and must NOT be answered with generated copy.
+
+## 2026-12-13 — link-enrich claw (crm.lead.x_links)
+`backend/src/services/link_enrich_claw.py`, two systemd timers (User=amebo):
+- `amebo-link-enrich.timer` daily 08:30 UTC: top 25 of Warm (Needs touch/demo, then Waiting past due), links by rule (team notes, their own emails, card notes, org site, email domain), then one verified search per gap. Name must head the result title + org/email-domain match, and exactly one profile may fit. Skips cards checked in 14 days. Existing links that look like someone else are logged as mismatches, never changed.
+- `amebo-link-notes.timer` hourly: mail.message watermark; nothing new = zero model calls; otherwise ONE batched call (cap LINK_ENRICH_LLM_DAILY_CAP=24) for links + stated follow-up date. Our own outbound mail is never sent to the model.
+- State: /var/lib/amebo/link_enrich_state.json. Model goes through amebo's llm_client (AMEBO_LLM_PROVIDER); LINK_ENRICH_LLM=anthropic forces the direct key (that key currently has no credit).
+- Entries whose source starts with "noted by"/"added by" are never edited. Extra kind `email` (mailto, responds=true) = they replied by email.
