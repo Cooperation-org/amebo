@@ -118,6 +118,19 @@ def forwarded_client_addresses(body: str, is_own: Callable[[str], bool]) -> List
     return []
 
 
+def forwarded_from_client(body: str, is_own: Callable[[str], bool]) -> bool:
+    """A forward whose forwarded block is FROM the client: they wrote to us,
+    so the next move is ours. A forward of our own sent mail is not."""
+    if not body:
+        return False
+    hdrs = _forwarded_headers(body)
+    if hdrs:
+        frm = [a.lower() for a in _EMAIL_RE.findall(hdrs.get("from", ""))]
+        return bool(frm) and not is_own(frm[0])
+    im = _INLINE_WROTE_RE.search(body)
+    return bool(im) and not is_own(im.group(1).lower())
+
+
 def is_auto_reply(msg: Message) -> bool:
     if (msg.get("Auto-Submitted", "no") or "no").lower() != "no":
         return True
@@ -453,20 +466,34 @@ class Poller:
                     break
             skipped = [a for a in recips if a != target]
             text = _provenance_body(sender, target, body, forwarded=forwarded)
-            if lead_id:
-                odoo.post_on_lead(lead_id, subject, text)
-            else:
+            if not lead_id:
+                # No card: make one, so the email shows in the CRM front and the
+                # person's status can move. A CRM without create_lead files on
+                # the contact, as before.
                 partner_id = odoo.find_partner_by_email(target)
                 if partner_id is None:
                     partner_id = odoo.create_partner(_name_for(msg, target), target)
                     created = True
+                make = getattr(odoo, "create_lead", None)
+                if make:
+                    try:
+                        lead_id = make(partner_id, _name_for(msg, target), target)
+                    except Exception:
+                        logger.exception("could not make a card for %s; filing on the contact", target)
+            if lead_id:
+                odoo.post_on_lead(lead_id, subject, text)
+            else:
                 odoo.post_message(partner_id, subject, text)
             # The email is the touch: every card for this person reads as reached.
             # A failure here leaves the email filed, so it is logged, not dead-lettered.
             mark = getattr(odoo, "mark_reached", None)
             if mark:
                 try:
-                    mark(target, _sent_on(msg))
+                    their_move = forwarded and forwarded_from_client(body, is_own)
+                    if their_move:
+                        mark(target, _sent_on(msg), their_move=True)
+                    else:
+                        mark(target, _sent_on(msg))
                 except Exception:
                     logger.exception("filed %s but could not mark %s reached", mid, target)
         except Exception as e:

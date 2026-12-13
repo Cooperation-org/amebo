@@ -111,31 +111,74 @@ class OdooClient:
                         {"fields": ["id"], "limit": 1, "order": "write_date desc"})
         return rows[0]["id"] if rows else None
 
-    def mark_reached(self, email: str, date: str) -> list:
-        """An email with this address was filed: every card for the address
-        (any campaign, any duplicate) carries the contacted date, and a card
-        still in the first stage moves to the next one. Without this the email
-        sat in the chatter while the card still read as untouched, and Next
-        offered the person again. Returns the card ids written."""
+    def create_lead(self, partner_id: int, name: str, email: str) -> int:
+        """A card for a person the team emailed who had none, so the email is
+        seen in the CRM front and the person's status can move."""
+        lid = self._kw("crm.lead", "create", [{
+            "name": name or email, "contact_name": name or "", "email_from": email,
+            "partner_id": partner_id, "type": "opportunity"}])
+        logger.info("created card %s for <%s>", lid, email)
+        return lid
+
+    def _stage_ids(self) -> dict:
+        """Stage name (lowercase) -> id, plus the first stage and which are won."""
+        if getattr(self, "_stage_map", None) is None:
+            rows = self._kw("crm.stage", "search_read", [[]],
+                            {"fields": ["id", "name", "is_won"], "order": "sequence, id"})
+            self._stage_rows = rows
+            self._stage_map = {(r["name"] or "").strip().lower(): r["id"] for r in rows}
+        return self._stage_map
+
+    def mark_reached(self, email: str, date: str, their_move: bool = False) -> list:
+        """An email with this address was filed. Every card for the address (any
+        campaign, any duplicate) carries the contacted date, and the status
+        moves, by rule:
+
+        - The team wrote to them: the card goes to the waiting stage
+          (WARM_STAGE_WAITING, default "Waiting for client") and its follow-up
+          date to the send date + WARM_FOLLOWUP_DAYS (default 7), unless a later
+          follow-up date is already set.
+        - They wrote to the team (``their_move``, a client's mail forwarded in):
+          the card goes to the needs-touch stage (WARM_STAGE_TOUCH, default
+          "Needs touch") with the follow-up date today.
+        - Won cards keep their stage. A CRM without these stages keeps the old
+          rule: a card in the first stage moves to the second.
+        Returns the card ids written."""
+        from datetime import date as _d, timedelta
         self._connect()
         if getattr(self, "_lead_fields", None) is None:
             self._lead_fields = set(self._kw("crm.lead", "fields_get", [], {"attributes": ["type"]}))
-            self._stages = self._kw("crm.stage", "search_read", [[]],
-                                    {"fields": ["id"], "order": "sequence, id"})
+        stages = self._stage_ids()
+        rows_s = self._stage_rows
+        won = {r["id"] for r in rows_s if r.get("is_won")}
+        waiting = stages.get(os.getenv("WARM_STAGE_WAITING", "Waiting for client").strip().lower())
+        touch = stages.get(os.getenv("WARM_STAGE_TOUCH", "Needs touch").strip().lower())
+        days = int(os.getenv("WARM_FOLLOWUP_DAYS", "7") or 7)
         field = "last_outreach_date" if "last_outreach_date" in self._lead_fields else (
             "x_last_contacted" if "x_last_contacted" in self._lead_fields else None)
-        first = self._stages[0]["id"] if self._stages else None
-        second = self._stages[1]["id"] if len(self._stages) > 1 else None
+        first = rows_s[0]["id"] if rows_s else None
+        second = rows_s[1]["id"] if len(rows_s) > 1 else None
+        day = date[:10]
+        follow = day if their_move else (_d.fromisoformat(day) + timedelta(days=days)).isoformat()
         rows = self._kw("crm.lead", "search_read",
                         [["|", ("email_normalized", "=", email.lower()),
                           ("partner_id.email", "=ilike", email)]],
-                        {"fields": ["id", "stage_id"] + ([field] if field else [])})
+                        {"fields": ["id", "stage_id", "date_deadline"] + ([field] if field else [])})
         written = []
         for r in rows:
             vals = {}
-            if field and (r.get(field) or "")[:10] < date[:10]:
-                vals[field] = date[:10]
-            if first and second and r.get("stage_id") and r["stage_id"][0] == first:
+            stage = r["stage_id"][0] if r.get("stage_id") else None
+            if field and not their_move and (r.get(field) or "")[:10] < day:
+                vals[field] = day
+            if waiting and touch:
+                if stage not in won:
+                    target = touch if their_move else waiting
+                    if stage != target:
+                        vals["stage_id"] = target
+                    cur = (r.get("date_deadline") or "")[:10]
+                    if their_move or cur < follow:
+                        vals["date_deadline"] = follow
+            elif not their_move and first and second and stage == first:
                 vals["stage_id"] = second
             if vals:
                 self._kw("crm.lead", "write", [[r["id"]], vals])
