@@ -262,6 +262,17 @@ said twice or a path nobody takes. Find them and cut.
 A word that appears on every row or card says it once, at the top, or becomes an
 icon. Same for a label that restates the column above it.
 
+> "I DO NOT WANT TO SEE 'follow up' 17 TIMES" · "NO REPEATED CRUFT IT IS AWFUL I CAN'T EVEN LOOK AT THIS" (2026-12-13)
+
+Concretely, on any list of rows or cards:
+- **Column names once, at the top.** Never a label beside a value on each row ("Status", "Note", "follow up", "LinkedIn", "EMAIL").
+- **A status per row is a single character at most**, or the dropdown that changes it, never both. A dropdown's own words must explain themselves; no label next to it.
+- **A field shows once per row.** If the dropdown says "Needs demo", no line under the name says it again.
+- **A kind of link is a short mark** (in ✉ ☎ ↗), its address on hover. Not the word, not the full URL.
+- **The note box is a box.** Its column header says "Note"; no "What you did", no placeholder.
+- **"Line" means one line.** A list view called Line is one row per record, same columns down the page.
+- Before showing any list, scan the screenshot for any word that appears on more than two rows. Each one is cut or moved to the header.
+
 ## 21. Use the whole window
 
 > "do not make narrow"
