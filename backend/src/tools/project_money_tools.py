@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -70,7 +71,10 @@ def _rpc(cfg, service, method, *args):
               "params": {"service": service, "method": method, "args": list(args)}},
         timeout=30,
     )
-    body = resp.json()
+    try:
+        body = resp.json()
+    except ValueError:
+        raise ProjectMoneyError("Project Money did not answer (HTTP %s)." % resp.status_code)
     if body.get("error"):
         err = body["error"]
         msg = (err.get("data") or {}).get("message") or err.get("message")
@@ -249,6 +253,32 @@ def project_money_register_impl(tool_input: Dict[str, Any], context: Dict[str, A
         return f"Error: {exc}"
 
 
+_PAID = r"(?:sent|paid|transferred|wired)"
+_NOT_YET = re.compile(
+    r"\b(?:not|never|\w+n['\u2019]?t|will|to be|be|being|get|gets|getting|should|when|once|"
+    r"if|until|unless|before|after|needs?|have to|has to|want)\b[^.!?\n;]*\b" + _PAID
+    + r"\b|\b" + _PAID + r"\b[^.!?\n]*\?", re.IGNORECASE)
+
+
+def says_paid(text: str) -> bool:
+    """True only when the words say, in unmistakable past tense, that money was
+    sent. "i send", "will be sent", "not sent yet" and "sent?" do not."""
+    text = text or ""
+    return bool(re.search(rf"\b{_PAID}\b", text, re.IGNORECASE)) and not _NOT_YET.search(text)
+
+
+def _own_words(context) -> str:
+    """The text of the Slack message being answered, read back from Slack."""
+    conv = _conversation_from_context(context)
+    ts = conv.get("message_ts")
+    got = requests.get(
+        "https://slack.com/api/conversations.replies",
+        params={"channel": conv.get("channel_id"), "ts": conv.get("thread_ref") or ts,
+                "oldest": ts, "latest": ts, "inclusive": "true"},
+        headers={"Authorization": f"Bearer {_bot_token(context)}"}, timeout=10).json()
+    return next((m.get("text") or "" for m in got.get("messages") or [] if m.get("ts") == ts), "")
+
+
 def _as_speaker(method: str, tool_input, context, extra=None) -> str:
     try:
         cfg = _config(context)
@@ -256,6 +286,9 @@ def _as_speaker(method: str, tool_input, context, extra=None) -> str:
         if not ids:
             return "Error: ids (the registered amounts) are required."
         said = _speaker(context)
+        if method == "api_mark_paid" and not says_paid(_own_words(context)):
+            return ("Error: this person's message does not say, in plain past tense, that the "
+                    "money was sent. Nothing was marked paid. Quote their words and ask them.")
         kwargs = {"said_by_email": said["email"]}
         if method == "api_approve":
             kwargs["link"] = said["link"]

@@ -1,0 +1,57 @@
+#!/opt/shared/repos/amebo/backend/venv/bin/python
+"""amebo-money: Project Money, for amebo-max.
+
+Usage: amebo-money budget <project>
+       amebo-money register <project> <story number> <amount>[:<budget line>] ...
+       amebo-money approve <id> ...
+       amebo-money paid <id> ...
+
+<project> is its name, id or task-board slug. Approve and paid are recorded for
+the person whose Slack message is being answered; amebo-max names that message
+in the environment, so the caller cannot choose the person. Paid is refused
+unless their own message says plainly that the money was sent. The login is read
+here from backend/.env and never printed.
+"""
+import os
+import sys
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parent.parent / "backend"
+sys.path.insert(0, str(BACKEND))
+
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv(BACKEND / ".env")
+
+from src.tools import project_money_tools as pm  # noqa: E402
+
+
+def context():
+    env = {k: os.environ.get("AMEBO_MAX_" + k) for k in ("CHANNEL", "USER", "TS", "THREAD")}
+    return {"conversation": {
+        "channel_type": "slack", "channel_id": env["CHANNEL"], "user_id": env["USER"],
+        "message_ts": env["TS"], "thread_ref": env["THREAD"]}}
+
+
+def main():
+    verb, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
+    if verb == "budget" and len(args) == 1:
+        out = pm.project_money_budget_impl({"project": args[0]}, context())
+    elif verb == "register" and len(args) >= 3:
+        lines = []
+        for part in args[2:]:
+            amount, _, line = part.partition(":")
+            lines.append({"amount": float(amount.lstrip("$").replace(",", "")), "budget_line": line or None})
+        out = pm.project_money_register_impl(
+            {"project": args[0], "task": args[1], "lines": lines}, context())
+    elif verb in ("approve", "paid") and args and all(a.isdigit() for a in args):
+        run = pm.project_money_approve_impl if verb == "approve" else pm.project_money_mark_paid_impl
+        out = run({"ids": args}, context())
+    else:
+        sys.exit(__doc__.split("\n\n")[1])
+    print(out)
+    sys.exit(1 if out.startswith("Error") else 0)
+
+
+if __name__ == "__main__":
+    main()

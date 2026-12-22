@@ -89,6 +89,7 @@ def _answerer(messages, user):
     a.web.auth_test.return_value = {"user_id": "UBOT", "team_id": "T1"}
     a.web.conversations_replies.return_value = {"messages": messages}
     a.web.users_info.return_value = {"user": user}
+    a._claude = AsyncMock(return_value='{"pass": true, "why": ""}')   # the check before posting
     return a
 
 
@@ -264,3 +265,39 @@ def test_unseen_is_what_the_session_transcript_has_not_had(tmp_path, monkeypatch
     assert ma.session_seen_through("S", now + ma.STALE_SECONDS + 1) is None
     assert ma.session_seen_through("missing", now) is None
     assert ma.unseen(msgs, None) == msgs
+
+
+@pytest.mark.asyncio
+async def test_unsupported_answer_is_rewritten_then_posted():
+    a = _answerer([{"ts": "1.0", "user": "U1", "text": "<@UBOT> i send the amounts"}], MEMBER)
+    a._run_claude = AsyncMock(side_effect=["They were sent.", "Does \"i send\" mean sent already?"])
+    a._claude = AsyncMock(side_effect=['{"pass": false, "why": "not said"}', '{"pass": true}'])
+    assert await a.handle("C1", "1.0", "1.0") == "answered"
+    assert "mean sent already" in a.web.chat_postMessage.await_args.kwargs["text"]
+    assert "not said" in a._run_claude.await_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_never_passes_is_not_posted():
+    a = _answerer([{"ts": "1.0", "user": "U1", "text": "<@UBOT> i send the amounts"}], MEMBER)
+    a._run_claude = AsyncMock(return_value="They were sent.")
+    a._claude = AsyncMock(side_effect=RuntimeError("down"))
+    await a.handle("C1", "1.0", "1.0")
+    text = a.web.chat_postMessage.await_args.kwargs["text"]
+    assert "sent" not in text and "could not confirm" in text
+
+
+def test_authority_is_above_the_whole_prompt():
+    assert ma.system_prompt().startswith('# "you are NOT NOT NOT authoritative')
+
+
+def test_evidence_is_what_ran_not_what_amebo_said(tmp_path, monkeypatch):
+    monkeypatch.setattr(ma.Path, "home", lambda: tmp_path)
+    d = tmp_path / ".claude" / "projects" / "-x"
+    d.mkdir(parents=True)
+    rows = [{"message": {"content": [{"type": "text", "text": "it was sent"},
+                                     {"type": "tool_use", "name": "Bash", "input": {"command": "abra search x"}}]}},
+            {"message": {"content": [{"type": "tool_result", "content": "note: 400"}]}}]
+    (d / "S.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+    got = ma.session_evidence("S")
+    assert "abra search x" in got and "note: 400" in got and "it was sent" not in got

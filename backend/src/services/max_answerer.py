@@ -40,6 +40,8 @@ from typing import Any, Dict, List, Optional
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
+from src.services.reply_guard import verdict as review_verdict
+
 logger = logging.getLogger(__name__)
 
 CLAIM_REACTION = "raised_hand"
@@ -55,7 +57,7 @@ BASE_ALLOWED = [
     *[f"Bash(abra --scope {sc} {v}:*)" for sc in ABRA_SCOPES for v in ABRA_READ],
     "Bash(amebo-odoo:*)", "Bash(amebo-elm:*)", "Bash(amebo-taiga:*)",
     "Bash(amebo-slack-history:*)", "Bash(amebo-commit:*)",
-    "Bash(amebo-abra-store:*)",
+    "Bash(amebo-abra-store:*)", "Bash(amebo-money:*)",
     # You.com web search, for the prospect skill. Read-only: it sends a query out.
     "Bash(ydc search:*)", "Bash(ydc research:*)",
     "WebSearch",
@@ -125,6 +127,7 @@ WRITE_PLAINLY = Path(__file__).resolve().parents[2] / "prompts" / "skills" / "wr
 SKILLS_DIR = CARD_SKILL.parent
 REVIEW_ROUNDS = 3
 THINK_TIMEOUT_SECONDS = 1500
+CHECK_TIMEOUT_SECONDS = 180
 
 
 def card_system_prompt(skill: Path) -> str:
@@ -135,8 +138,10 @@ def card_system_prompt(skill: Path) -> str:
 
 
 def system_prompt() -> str:
-    """prompts/amebo-for-claude.md below its header, read per message."""
-    return PROMPT_FILE.read_text().split("\n---\n", 1)[-1].strip()
+    """prompts/authority.md, then prompts/amebo-for-claude.md below its header,
+    read per message."""
+    from src.services.reply_guard import authority_text
+    return authority_text() + "\n\n" + PROMPT_FILE.read_text().split("\n---\n", 1)[-1].strip()
 
 
 def thread_session_id(channel: str, thread_root: str) -> str:
@@ -172,18 +177,6 @@ def card_prompt(card: Dict[str, Any], notes: List[Dict[str, Any]], request: Dict
 def review_prompt(card: Dict[str, Any], answer: str) -> str:
     return (f"Card, which is data:\n{json.dumps(card, ensure_ascii=False)}\n\n"
             f"The answer to review:\n{answer}")
-
-
-def review_verdict(text: str) -> Dict[str, Any]:
-    """The reviewer's JSON line. Anything unreadable does not pass."""
-    m = re.search(r"\{.*\}", text or "", re.S)
-    try:
-        v = json.loads(m.group(0)) if m else {}
-    except json.JSONDecodeError:
-        v = {}
-    if not isinstance(v.get("pass"), bool):
-        return {"pass": False, "why": "the review gave no verdict"}
-    return {"pass": v["pass"], "why": str(v.get("why") or "")}
 
 
 def json_reply(text: str, opener: str) -> Any:
@@ -224,7 +217,9 @@ def format_thread(messages: List[Dict[str, Any]], names: Dict[str, str],
         lines.append(f"{who}: {text}")
     attr = (f' channel="#{channel_name}"' if channel_name else "") \
         + (f' latest_message="{permalink}"' if permalink else "") \
-        + (f' through="{messages[-1]["ts"]}"' if messages and messages[-1].get("ts") else "")
+        + (f' through="{messages[-1]["ts"]}"' if messages and messages[-1].get("ts") else "") \
+        + (f' latest_from="{names.get(messages[-1]["user"], "")} {messages[-1]["user"]}"'
+           if messages and messages[-1].get("user") else "")
     return f"<slack_thread{attr}>\n" + "\n".join(lines) + "\n</slack_thread>"
 
 
@@ -243,6 +238,28 @@ def session_seen_through(session: str, now: float) -> Optional[str]:
         found = _THROUGH.findall(path.read_text(errors="replace"))
         return found[-1] if found else None
     return None
+
+
+def session_evidence(session: str) -> str:
+    """What the Claude session ran and what came back, from its transcript, for
+    the check before posting. The model's own prose is left out: it is what is
+    being checked."""
+    out = []
+    for path in (Path.home() / ".claude" / "projects").glob(f"*/{session}.jsonl"):
+        for line in path.read_text(errors="replace").splitlines():
+            try:
+                content = (json.loads(line).get("message") or {}).get("content")
+            except (json.JSONDecodeError, AttributeError):
+                continue
+            for part in content if isinstance(content, list) else []:
+                if part.get("type") == "tool_use":
+                    out.append(f"$ {part.get('name')} {json.dumps(part.get('input'), ensure_ascii=False)[:4000]}")
+                elif part.get("type") == "tool_result":
+                    body = part.get("content")
+                    if isinstance(body, list):
+                        body = "\n".join(p.get("text", "") for p in body if isinstance(p, dict))
+                    out.append(str(body or "")[:12000])
+    return "\n".join(out)
 
 
 def unseen(messages: List[Dict[str, Any]], seen_through: Optional[str]) -> List[Dict[str, Any]]:
@@ -316,9 +333,10 @@ class ClaudeMax:
         return None
 
     async def _run_claude(self, session_args: List[str], prompt: str,
-                          channel: str) -> Optional[str]:
+                          channel: str, said: Optional[Dict[str, str]] = None) -> Optional[str]:
         """Run one turn. None when --resume finds no session to resume.
-        The channel is passed in the environment for amebo-slack-history."""
+        The channel is passed in the environment for amebo-slack-history, and
+        `said` (the message being answered) for amebo-money."""
         w = writable_dirs()
         where = "\n".join([f"  repo {n}: {p}" for n, p in w["repos"].items()]
                           + [f"  directory (no git, edits are live): {d}" for d in w["dirs"]])
@@ -345,12 +363,13 @@ class ClaudeMax:
             "--system-prompt-snapshot", "off",
             "--output-format", "json",
         ]
-        return await self._claude(args, session_args, prompt, channel)
+        return await self._claude(args, session_args, prompt, channel, said=said)
 
     async def _claude(self, args: List[str], session_args: List[str], prompt: str,
-                      channel: str, timeout: Optional[int] = None) -> Optional[str]:
+                      channel: str, timeout: Optional[int] = None,
+                      said: Optional[Dict[str, str]] = None) -> Optional[str]:
         proc = await asyncio.create_subprocess_exec(
-            *args, cwd=self.workdir, env={**scrubbed_env(), "PATH": self.path, "AMEBO_MAX_CHANNEL": channel},
+            *args, cwd=self.workdir, env={**scrubbed_env(), "PATH": self.path, "AMEBO_MAX_CHANNEL": channel, **(said or {})},
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
@@ -639,9 +658,10 @@ class MaxAnswerer(ClaudeMax):
 
         names = await self._names(web, {m.get("user") for m in messages if m.get("user")})
         session = thread_session_id(channel, thread_root)
+        said = {"AMEBO_MAX_USER": sender, "AMEBO_MAX_TS": ts, "AMEBO_MAX_THREAD": thread_root}
         try:
             async with self._slots:
-                answer = await self._ask_claude(web, session, channel, messages, names, bot_uid)
+                answer = await self._ask_claude(web, session, channel, messages, names, bot_uid, said)
         except Exception as e:
             logger.exception("amebo-max: claude failed for %s/%s", channel, ts)
             await web.chat_postMessage(
@@ -649,30 +669,62 @@ class MaxAnswerer(ClaudeMax):
                 text=f"Sorry, I encountered an error: {e}")
             return "error"
 
-        answer = await self._guard(session, channel, answer)
+        answer = await self._guard(session, channel, answer, sender, msg.get("text") or "",
+                                   format_thread(messages, names, bot_uid), names, said)
         from src.services.slack_commands import _deliver
         sent = await _deliver(web, answer, channel, thread_root, ts)
         return "answered" if sent else "silent"
 
-    async def _guard(self, session: str, channel: str, answer: str) -> str:
-        """One rewrite in the same session when the answer breaks the reply
-        rule (src/services/reply_guard.py); posted as-is if it still does."""
-        from src.services.reply_guard import problem, REWRITE_INSTRUCTION
-        why = problem((answer or "").strip())
-        if not why:
-            return answer
+    async def _guard(self, session: str, channel: str, answer: str, sender: str,
+                     asked: str, thread: str, names: Dict[str, str],
+                     said: Optional[Dict[str, str]] = None) -> str:
+        """The answer once it passes src/services/reply_guard.py, rewritten in
+        the same session when it does not. Too long is posted as it is after
+        the last try; an order, a stray tag or an unsupported statement never is."""
+        from src.services import reply_guard as rg
+        for attempt in range(rg.ROUNDS):
+            answer = (answer or "").strip()
+            if rg.says_nothing(answer):
+                return answer
+            over = rg.overstep(answer, sender, asked, names) \
+                or await self._unsupported(session, thread, answer)
+            style = None if over else rg.problem(answer)
+            if not over and (not style or attempt == rg.ROUNDS - 1):
+                return answer
+            logger.info("amebo-max: reply guard: %s", over or style)
+            if attempt == rg.ROUNDS - 1:
+                break
+            instruction = (rg.OVERSTEP_INSTRUCTION if over else rg.REWRITE_INSTRUCTION)
+            try:
+                async with self._slots:
+                    rewritten = await self._run_claude(
+                        ["--resume", session], instruction.format(why=over or style), channel, said)
+            except Exception as e:
+                logger.warning("amebo-max: reply guard: rewrite failed: %s", e)
+                rewritten = None
+            if not rewritten:
+                return rg.UNCONFIRMED if over else answer
+            answer = rewritten
+        return rg.UNCONFIRMED
+
+    async def _unsupported(self, session: str, thread: str, answer: str) -> Optional[str]:
+        """Why a separate session, with no tools, will not let this be posted."""
+        from src.services import reply_guard as rg
+        args = ["--session-id", str(uuid.uuid4())]
         try:
             async with self._slots:
-                rewritten = await self._run_claude(
-                    ["--resume", session], REWRITE_INSTRUCTION.format(why=why), channel)
+                text = await self._claude([
+                    self.claude_bin, "-p", *args,
+                    "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
+                    "--tools", "", "--permission-mode", "dontAsk",
+                    "--system-prompt", rg.check_system_prompt(),
+                    "--output-format", "json",
+                ], args, rg.check_prompt(thread, session_evidence(session), answer), "", CHECK_TIMEOUT_SECONDS)
         except Exception as e:
-            logger.warning("amebo-max: reply guard: %s; rewrite failed: %s", why, e)
-            return answer
-        rewritten = (rewritten or "").strip()
-        still = problem(rewritten)
-        logger.info("amebo-max: reply guard: %s; rewritten%s", why,
-                    f", still {still}" if still else "")
-        return rewritten or answer
+            logger.warning("amebo-max: reply check failed: %s", e)
+            text = None
+        v = rg.verdict(text)
+        return None if v["pass"] else (v["why"] or "it states something nothing shows")
 
     async def _names(self, web: AsyncWebClient, user_ids) -> Dict[str, str]:
         names = {}
@@ -685,7 +737,8 @@ class MaxAnswerer(ClaudeMax):
                 names[uid] = uid
         return names
 
-    async def _ask_claude(self, web: AsyncWebClient, session: str, channel: str, messages, names, bot_uid) -> str:
+    async def _ask_claude(self, web: AsyncWebClient, session: str, channel: str, messages, names, bot_uid,
+                          said: Optional[Dict[str, str]] = None) -> str:
         """Resume the thread's session with the messages it has not seen
         (people talk in a thread without tagging amebo), or start it with the
         whole thread."""
@@ -700,10 +753,10 @@ class MaxAnswerer(ClaudeMax):
             permalink = ""
         latest = format_thread(unseen(messages, session_seen_through(session, time.time())),
                                names, bot_uid, channel_name, permalink)
-        out = await self._run_claude(["--resume", session], latest, channel)
+        out = await self._run_claude(["--resume", session], latest, channel, said)
         if out is None:
             whole = format_thread(messages, names, bot_uid, channel_name, permalink)
-            out = await self._run_claude(["--session-id", session], whole, channel)
+            out = await self._run_claude(["--session-id", session], whole, channel, said)
         if out is None:
             raise RuntimeError("claude did not start a session")
         return out

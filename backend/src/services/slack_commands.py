@@ -47,31 +47,70 @@ def _delivery(answer):
     return "post", text
 
 
-def _guard_answer(answer):
-    """The answer, rewritten once by the model if it breaks the reply rule
-    (src/services/reply_guard.py). Posted as-is if the rewrite fails too."""
-    from src.services.reply_guard import problem, rewrite_prompt
-    why = problem((answer or "").strip())
-    if not why:
+def _guard_answer(answer, thread="", evidence="", sender="", asked="", names=None):
+    """The answer once it passes src/services/reply_guard.py, rewritten by the
+    model when it does not. Too long is posted as it is after the last try; an
+    order, a stray tag or an unsupported statement never is."""
+    from src.services import reply_guard as rg
+    if rg.says_nothing(answer):
         return answer
     from src.services.llm_client import get_llm_client, resolve_model, first_text
     client = get_llm_client()
-    if client is None:
-        logger.warning("reply guard: %s; no LLM client to rewrite", why)
-        return answer
-    try:
+
+    def ask(prompt, system=None):
         response = client.messages.create(
-            model=resolve_model("claude-sonnet-4-6"),
-            max_tokens=1024,
-            messages=[{"role": "user", "content": rewrite_prompt(answer, why)}],
-        )
-        rewritten = first_text(response).strip()
-    except Exception as e:
-        logger.warning("reply guard: %s; rewrite failed: %s", why, e)
-        return answer
-    still = problem(rewritten)
-    logger.info("reply guard: %s; rewritten%s", why, f", still {still}" if still else "")
-    return rewritten or answer
+            model=resolve_model("claude-sonnet-4-6"), max_tokens=4096,
+            messages=[{"role": "user", "content": prompt}],
+            **({"system": system} if system else {}))
+        return first_text(response).strip()
+
+    answer = answer.strip()
+    for attempt in range(rg.ROUNDS):
+        if rg.says_nothing(answer):
+            return answer
+        over = rg.overstep(answer, sender, asked, names)
+        try:
+            if not over:
+                v = rg.verdict(ask(rg.check_prompt(thread, evidence, answer), rg.check_system_prompt()))
+                over = None if v["pass"] else (v["why"] or "it states something nothing shows")
+        except Exception as e:
+            logger.warning("reply guard: check failed: %s", e)
+            return rg.UNCONFIRMED
+        style = None if over else rg.problem(answer)
+        last = attempt == rg.ROUNDS - 1
+        if not over and (not style or last):
+            return answer
+        logger.info("reply guard: %s", over or style)
+        if last:
+            break
+        instruction = (rg.OVERSTEP_INSTRUCTION if over else rg.REWRITE_INSTRUCTION).format(why=over or style)
+        try:
+            rewritten = ask(f"{instruction}\n\n{rg.check_prompt(thread, evidence, answer)}")
+        except Exception as e:
+            logger.warning("reply guard: rewrite failed: %s", e)
+            rewritten = ""
+        if not rewritten:
+            return rg.UNCONFIRMED if over else answer
+        answer = rewritten
+    return rg.UNCONFIRMED
+
+
+async def _checked_answer(web_client, result, channel, thread_root, ts, sender, asked):
+    """_guard_answer with the thread as Slack has it."""
+    from src.services.max_answerer import format_thread
+    page = await web_client.conversations_replies(channel=channel, ts=thread_root, limit=200)
+    messages = [m for m in page.get("messages", []) if float(m.get("ts", 0)) <= float(ts)]
+    names = {}
+    for uid in {m["user"] for m in messages if m.get("user")}:
+        try:
+            u = (await web_client.users_info(user=uid)).get("user", {})
+            names[uid] = (u.get("profile") or {}).get("display_name") or u.get("real_name") or uid
+        except SlackApiError:
+            names[uid] = uid
+    bot = (await web_client.auth_test())["user_id"]
+    return await asyncio.to_thread(
+        _guard_answer, result["answer"], format_thread(messages, names, bot),
+        result.get("evidence", ""), sender, asked, names)
 
 
 async def _deliver(web_client, answer, channel, thread_ts, trigger_ts):
@@ -450,7 +489,8 @@ async def process_events(client: SocketModeClient, req: SocketModeRequest):
                     },
                 )
 
-                response_text = await asyncio.to_thread(_guard_answer, result['answer'])
+                response_text = await _checked_answer(
+                    web_client, result, channel_id, thread_ts, event["ts"], user_id, text)
 
                 # Compact source footer, only on a message we are actually sending
                 kind, _ = _delivery(response_text)
@@ -531,7 +571,8 @@ async def handle_app_mention(team_id, channel, text, user, ts, thread_ts=None):
             },
         )
 
-        response_text = await asyncio.to_thread(_guard_answer, result['answer'])
+        response_text = await _checked_answer(
+            web_client, result, channel, thread_root, ts, user, text)
 
         # Compact source footer, only on a message we are actually sending
         kind, _ = _delivery(response_text)

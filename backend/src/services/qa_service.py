@@ -1029,6 +1029,8 @@ Answer the question based on this context. Be comprehensive and include all rele
                 'project_links': [],
                 'context_used': tool_round,
                 'thread': thread_info,
+                # What the tools returned, for the check before a Slack reply.
+                'evidence': "\n".join(f"{label}\n{content}" for _, label, content in sources.items),
                 'model': 'claude-sonnet-4-agentic'
             }
 
