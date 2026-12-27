@@ -1,6 +1,6 @@
 ---
 name: brainstorm-evaluate-surface
-description: Think broadly about what something means and could be, evaluate deeply, then show the person only the top candidates. Use often, not always - for open questions with many possible answers (a style language, a name, a design, a direction). Not for one specific request, a fix, or a quick answer.
+description: Think broadly about what something means and could be, evaluate deeply, then show the person only the top candidates. Use often, not always - for open questions with many possible answers (a style language, a name, a design, a direction). Not for small changes to something that exists, one specific request, a fix, or a quick answer.
 ---
 Project owner, 2026-12-27: "the skill you want is broad brainstorm, deep
 evaluation, then surface top candidates to human" · "use that most times" ·
@@ -41,3 +41,8 @@ evaluation, then surface top candidates to human" · "use that most times" ·
 - Don't show the long list, the scoring or the process.
 - Don't choose for them, or build past the candidates before they react.
 - Don't pad to a number: if one survives, show one; if none, say what is missing.
+- Don't use this for changes to something that already exists. "just like if we
+  had the same site" · "alternative look not take over everything" · "a wide
+  iteration of small quiet style elements": keep its layout and content, and
+  show many small variations side by side with the current one first.
+- Don't bring in content from another project to test an idea.
