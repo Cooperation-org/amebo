@@ -17,7 +17,8 @@ commands auto-run; anything else asks you to confirm in the terminal.
 
 What the person sees: their question, a one-line trace per tool call, the
 answer. Tool output and the model's in-between narration are not printed —
-`/tools` shows the last turn's tool output in full when wanted.
+`/tools` shows the last turn's tool output in full when wanted. Quiet
+(-q, /quiet, AMEBO_CLI_QUIET=1) drops the trace too: only the answer prints.
 
 Run (as the owner uid):
     AMEBO_PERSONAL_MODE=1 AMEBO_PERSONAL_UID=$(id -u) python -m src.personal.repl [-c]
@@ -129,7 +130,9 @@ class _Status:
     """A single spinner line on stderr while the model or a tool is busy.
     Cleared before anything else is printed, so the transcript stays clean."""
 
-    def __init__(self):
+    def __init__(self, quiet: bool = False):
+        # quiet: the spinner never names the tool or command being run.
+        self.quiet = quiet
         self._label = ""
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -174,7 +177,8 @@ class _Status:
         i = 0
         while not self._stop.is_set():
             el = int(time.time() - self._t0)
-            line = f"  {frames[i % len(frames)]} {self._label} {_DIM}{el}s{_RESET}"
+            label = "working" if self.quiet else self._label
+            line = f"  {frames[i % len(frames)]} {label} {_DIM}{el}s{_RESET}"
             sys.stderr.write("\r\033[K" + _one_line(line, _width() - 2))
             sys.stderr.flush()
             i += 1
@@ -439,10 +443,11 @@ def _call_tool(name: str, inp: Dict, tctx, principal, out, status,
             finally:
                 status.stop()
     trace.append((label, str(res)))
-    room = _width() - 4
-    summary = _one_line(_result_summary(res), room // 3)
-    line = _one_line(label, room - len(summary) - 3)
-    out(f"  {_DIM}· {line} ⎿ {summary}{_RESET}")
+    if not status.quiet:
+        room = _width() - 4
+        summary = _one_line(_result_summary(res), room // 3)
+        line = _one_line(label, room - len(summary) - 3)
+        out(f"  {_DIM}· {line} ⎿ {summary}{_RESET}")
     if sources is not None:
         res = sources.add(source_label(name, inp), res)
     return res
@@ -581,12 +586,13 @@ def _choose_session(uid: int, arg: str, out, ask=input,
     return rows[int(arg) - 1]["source_ref"]
 
 
-def _show_last_exchange(mgr, out):
+def _show_last_exchange(mgr, out, quiet: bool = False):
     """After a resume, show where the conversation left off."""
     from src.db.repositories.thread_repo import ThreadRepo
     for t in ThreadRepo().get_turns(mgr.thread_id)[-2:]:
         who = "you ›" if t["role"] == "user" else "amebo ›"
-        out(f"{_DIM}{who} {_clip_lines(t['content'])}{_RESET}")
+        text = _answer_only(t["content"]) if quiet and t["role"] != "user" else t["content"]
+        out(f"{_DIM}{who} {_clip_lines(text)}{_RESET}")
 
 
 def _clip_lines(text: str, lines: int = 8) -> str:
@@ -629,8 +635,10 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
     pick = any(a in ("-r", "--resume") for a in argv)
     auto = any(a in ("-y", "--yes") for a in argv) or os.getenv("AMEBO_CLI_AUTO") == "1"
     skip = "--skip-permissions" in argv
+    quiet = any(a in ("-q", "--quiet") for a in argv) or os.getenv("AMEBO_CLI_QUIET") == "1"
     start_mode = _flag(argv, "mode") or "default"
-    perms = _flag(argv, "permissions") or ("skip" if skip else "auto" if auto else "ask")
+    perms = _flag(argv, "permissions") or (
+        "skip" if skip else "auto" if auto else os.getenv("AMEBO_CLI_PERMISSIONS") or "ask")
     if start_mode not in _MODES:
         out(f"unknown mode '{start_mode}' — one of: {', '.join(_MODES)}")
         return 2
@@ -768,9 +776,9 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
         f"{'' if perms == 'ask' else ' · ' + perms} · /help{_RESET}")
 
     if resumed:
-        _show_last_exchange(mgr, out)
+        _show_last_exchange(mgr, out, quiet)
 
-    status = _Status()
+    status = _Status(quiet)
 
     def confirm(command: str) -> bool:
         # The spinner redraws its line every 0.1s; stop it or it wipes the
@@ -830,6 +838,7 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
             continue
         if user in ("/help", "?"):
             out("  /tools    full output of the last turn's tool calls\n"
+                "  /quiet    hide or show the line per tool call (amebo -q)\n"
                 "  /resume   list past sessions and switch to one (amebo -r; "
                 "amebo -c resumes the last)\n"
                 "  /session  this session's name\n"
@@ -899,10 +908,15 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
                 mgr = open_thread(session)
                 forget()
                 last_trace = []
-                _show_last_exchange(mgr, out)
+                _show_last_exchange(mgr, out, status.quiet)
             continue
         if user == "/session":
             out(f"  {session}")
+            continue
+        if user == "/quiet":
+            status.quiet = not status.quiet
+            out("  tool calls " + ("hidden; /tools shows the last turn's" if status.quiet
+                                   else "shown"))
             continue
         if user == "/tools":
             if not last_trace:
@@ -971,7 +985,8 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
         # The shared rules let a Slack answer be "(silence)" or emoji only
         # (sent as nothing / a reaction). Here that would print as text.
         if not _NO_REPLY.match(answer):
-            out(f"\n{_BOLD}amebo ›{_RESET} {_render(answer)}")
+            shown = _answer_only(answer) if status.quiet else answer
+            out(f"\n{_BOLD}amebo ›{_RESET} {_render(shown)}")
         for note in notes:
             out(f"  {_DIM}{note}{_RESET}")
         if not answer:
@@ -1036,6 +1051,26 @@ def _render(text: str) -> str:
     """Markdown/Slack bold (**x**, *x*) as terminal bold, without the
     asterisks. The identity prompt is written for Slack."""
     return _MD_BOLD.sub(lambda m: f"{_BOLD}{m.group(1) or m.group(2)}{_RESET}", text)
+
+
+_FOOTER = re.compile(r"\n\n(?=\[S\d+\] )")
+
+
+def _answer_only(text: str) -> str:
+    """An answer as quiet shows it: of the sources listed under it, links stay;
+    tool calls and commands go, with their [S#] tags."""
+    starts = [m.start() for m in _FOOTER.finditer(text)]
+    if not starts:
+        return text
+    body, foot = text[:starts[-1]], text[starts[-1]:].strip()
+    links = []
+    for entry in re.split(r" · (?=\[S\d+\] )", foot):
+        tag, label = entry.split(" ", 1)
+        if label.startswith(("http://", "https://")):
+            links.append(entry)
+        else:
+            body = re.sub(r"[ \t]*" + re.escape(tag), "", body)
+    return body + ("\n\n" + " · ".join(links) if links else "")
 
 
 def _indent(s: str, n: int = 4) -> str:

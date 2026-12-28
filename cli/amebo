@@ -13,6 +13,8 @@
 #                        is ignored — it takes effect under provider=anthropic.
 #   AMEBO_CLI_SESSION    thread name; reuse to resume a conversation
 #   AMEBO_CLI_INSTANCE   amebo instance slug (default: whatscookin)
+#   AMEBO_CLI_PERMISSIONS  ask|edit|auto|skip, what runs without asking (default: ask)
+#   AMEBO_CLI_QUIET=1    print only the answers, not the tool calls
 # The running Slack service is untouched — these apply only to this shell.
 # Opus on API credits:
 #   AMEBO_CLI_PROVIDER=anthropic AMEBO_CLI_MODEL=claude-opus-4-8 amebo
@@ -24,6 +26,7 @@
 #         amebo -r     list past sessions, pick one to resume
 #         amebo -y     auto mode: run commands without asking (destructive ones still ask)
 #         amebo --skip-permissions   everything runs without asking, except sudo
+#         amebo -q     print only the answers, not the tool calls (/tools shows them)
 #         amebo --mode=code          opt-in code mode: file editing, runs in this directory
 #         amebo --permissions=ask|edit|auto|skip   what runs without asking (default: ask)
 #         amebo --model=max          Claude on your own Claude subscription, through the
