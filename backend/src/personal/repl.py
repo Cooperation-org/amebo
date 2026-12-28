@@ -32,6 +32,7 @@ import shutil
 import sys
 import threading
 import time
+import uuid
 from typing import Dict, List, Optional, Tuple
 
 # A constant note appended to the instance identity so the model knows the shell
@@ -226,7 +227,8 @@ def _providers() -> Dict[str, str]:
 
 def _pick_llm(spec: str):
     """Switch this process to `spec`: a provider name (kimi, minimax,
-    anthropic) or a model id (claude-*, kimi-*, MiniMax-*). Returns
+    anthropic), a model id (claude-*, kimi-*, MiniMax-*), or max / max:<model>
+    for the person's own Claude subscription. Returns
     (client, model, provider), or an error string.
 
     An explicit choice is honored as-is: no day-long fallback trip (that
@@ -237,6 +239,12 @@ def _pick_llm(spec: str):
     spec = (spec or "").strip()
     low = spec.lower()
     requested = None
+    if low == "max" or low.startswith("max:"):
+        from src.personal.max_model import ClaudeMax, DEFAULT_MODEL, find_claude
+        if not find_claude():
+            return "max needs Claude Code (`claude`) on your PATH, logged in"
+        client = ClaudeMax(spec[len("max:"):] or DEFAULT_MODEL)
+        return client, client.model, "max"
     if low in providers:
         provider = low
     elif low.startswith("claude-"):
@@ -244,7 +252,7 @@ def _pick_llm(spec: str):
     else:
         provider = next((p for p in _COMPATIBLE_PROVIDERS if low.startswith(p + "-")), None)
         if provider is None:
-            return (f"unknown model '{spec}' — a provider ({', '.join(providers)}) "
+            return (f"unknown model '{spec}' — a provider (max, {', '.join(providers)}) "
                     "or a model id (claude-…, kimi-…, MiniMax-…)")
         os.environ[_COMPATIBLE_PROVIDERS[provider][3]] = spec  # e.g. KIMI_MODEL
     if not os.getenv(providers[provider]):
@@ -395,6 +403,81 @@ def _thinking_for(provider: str) -> Optional[Dict]:
     return None
 
 
+def _call_tool(name: str, inp: Dict, tctx, principal, out, status,
+               trace: List[Tuple[str, str]], sources=None) -> str:
+    """Run one tool call the model asked for: check trust, ask the person where
+    the permissions say so, print the one-line trace. Returns the text the
+    model gets, tagged as a source."""
+    from src.tools.registry import get_tool, trust_gate
+    from src.services.source_check import source_label
+
+    label = _tool_label(name, inp)
+    tool = get_tool(name)
+    if tool is None:
+        res = f"Unknown tool: {name}"
+    else:
+        denial = trust_gate(tool, principal)
+        ctx = tctx
+        if not denial and tool.effective_access_class != "read" \
+                and tool.category != "personal" and name not in _CODE_TOOLS \
+                and not _cli_read(name, inp):
+            confirm_action = tctx.get("confirm_action")
+            if not (callable(confirm_action) and confirm_action(label)):
+                denial = "Refused: the person declined this action."
+            else:
+                ctx = {**tctx, "auto_execute": True}
+        if denial:
+            res = denial
+        else:
+            status.start(label)
+            try:
+                res = tool.execute(inp, ctx) or ""
+            except Exception as exc:
+                # A broken tool is the model's to work around, not
+                # the end of the turn (and not a provider error).
+                res = f"Error: {name} failed: {type(exc).__name__}: {exc}"
+            finally:
+                status.stop()
+    trace.append((label, str(res)))
+    room = _width() - 4
+    summary = _one_line(_result_summary(res), room // 3)
+    line = _one_line(label, room - len(summary) - 3)
+    out(f"  {_DIM}· {line} ⎿ {summary}{_RESET}")
+    if sources is not None:
+        res = sources.add(source_label(name, inp), res)
+    return res
+
+
+def _run_max_turn(client, system_prompt, messages, tools, tctx, principal,
+                  out, status, trace: List[Tuple[str, str]],
+                  work_out: List[Dict], max_rounds: int, sources=None) -> str:
+    """_run_turn on the Claude subscription: Claude Code asks for the tools,
+    _call_tool runs them here. Calls and results go into the history in API
+    form, so /model can hand the conversation to another provider."""
+    work = list(messages)
+
+    def call(name: str, inp: Dict) -> str:
+        status.stop()
+        try:
+            res = str(_call_tool(name, inp, tctx, principal, out, status, trace, sources))
+        finally:
+            status.start("thinking")
+        call_id = f"max_{uuid.uuid4().hex}"
+        work.append({"role": "assistant", "content": [
+            {"type": "tool_use", "id": call_id, "name": name, "input": inp}]})
+        work.append({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": call_id, "content": res}]})
+        return res
+
+    status.start("thinking")
+    try:
+        answer = client.turn(system_prompt, messages, tools, call, max_rounds)
+    finally:
+        status.stop()
+    work_out[:] = [*work, {"role": "assistant", "content": [{"type": "text", "text": answer}]}]
+    return answer
+
+
 def _run_turn(client, model, system_prompt, messages, tools, tctx, principal,
               out, status, trace: List[Tuple[str, str]],
               max_tokens: int = _MAX_TOKENS,
@@ -408,9 +491,6 @@ def _run_turn(client, model, system_prompt, messages, tools, tctx, principal,
     tool-round scaffolding stays local and is NOT persisted (only the final answer
     is), keeping the cross-turn prefix clean and byte-stable. Each tool call is
     printed as one line; its output goes to `trace` (for /tools), not the screen."""
-    from src.tools.registry import get_tool, trust_gate
-    from src.services.source_check import source_label
-
     work = list(messages) if work_out is None else work_out
     work[:] = list(messages)
     for _round in range(max_rounds + 1):
@@ -441,40 +521,8 @@ def _run_turn(client, model, system_prompt, messages, tools, tctx, principal,
         for b in resp.content:
             if b.type != "tool_use":
                 continue
-            label = _tool_label(b.name, dict(b.input))
-            tool = get_tool(b.name)
-            if tool is None:
-                res = f"Unknown tool: {b.name}"
-            else:
-                denial = trust_gate(tool, principal)
-                ctx = tctx
-                if not denial and tool.effective_access_class != "read" \
-                        and tool.category != "personal" and b.name not in _CODE_TOOLS \
-                        and not _cli_read(b.name, dict(b.input)):
-                    confirm_action = tctx.get("confirm_action")
-                    if not (callable(confirm_action) and confirm_action(label)):
-                        denial = "Refused: the person declined this action."
-                    else:
-                        ctx = {**tctx, "auto_execute": True}
-                if denial:
-                    res = denial
-                else:
-                    status.start(label)
-                    try:
-                        res = tool.execute(b.input, ctx) or ""
-                    except Exception as exc:
-                        # A broken tool is the model's to work around, not
-                        # the end of the turn (and not a provider error).
-                        res = f"Error: {b.name} failed: {type(exc).__name__}: {exc}"
-                    finally:
-                        status.stop()
-            trace.append((label, str(res)))
-            room = _width() - 4
-            summary = _one_line(_result_summary(res), room // 3)
-            line = _one_line(label, room - len(summary) - 3)
-            out(f"  {_DIM}· {line} ⎿ {summary}{_RESET}")
-            if sources is not None:
-                res = sources.add(source_label(b.name, dict(b.input)), res)
+            res = _call_tool(b.name, dict(b.input), tctx, principal, out, status,
+                             trace, sources)
             results.append({"type": "tool_result", "tool_use_id": b.id, "content": res})
         work.append({"role": "user", "content": results})
     # Some providers ignore tool_choice "none". Stop anyway, and close the
@@ -637,6 +685,8 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
     code_note = _CODE_NOTE.format(cwd=work_dir)
 
     start_model = _flag(argv, "model")
+    if not start_model and (os.getenv("AMEBO_CLI_PROVIDER") or "").lower().startswith("max"):
+        start_model = os.environ["AMEBO_CLI_PROVIDER"]
     if start_model:
         picked = _pick_llm(start_model)
         if isinstance(picked, str):
@@ -673,10 +723,20 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
             return 0
         resumed = True
     session = session or f"cli-{uid}-{os.getpid()}"
-    mgr = ConversationManager(
-        source_type="cli", source_ref=session,
-        instance_slug=os.getenv("AMEBO_CLI_INSTANCE", "whatscookin"),
-    )
+
+    def summarize(prompt: str) -> Optional[str]:
+        # Long threads are summarized by the model in use when that is Max;
+        # None leaves it to the shared provider.
+        return llm["client"].ask(prompt) if llm["provider"] == "max" else None
+
+    def open_thread(ref: str) -> ConversationManager:
+        return ConversationManager(
+            source_type="cli", source_ref=ref,
+            instance_slug=os.getenv("AMEBO_CLI_INSTANCE", "whatscookin"),
+            summarizer=summarize,
+        )
+
+    mgr = open_thread(session)
 
     reader = in_stream or sys.stdin
     interactive = reader is sys.stdin and sys.stdin.isatty()
@@ -690,13 +750,19 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
 
     code_history: List[Dict] = []
 
+    def forget():
+        """Next turn starts from the stored history."""
+        code_history.clear()
+        if llm["provider"] == "max":
+            llm["client"].reset()
+
     def set_mode(m: str):
         mode["mode"] = m
-        code_history.clear()
+        forget()
         tctx["cwd"] = work_dir if m == "code" else None
 
     set_mode(start_mode)
-    out(f"{_DIM}amebo · {model} · shell {'on' if registered else 'off'}"
+    out(f"{_DIM}amebo · {model}{' (Claude Max)' if llm['provider'] == 'max' else ''} · shell {'on' if registered else 'off'}"
         f"{' · resumed' if resumed else ''}"
         f"{' · code' if mode['mode'] == 'code' else ''}"
         f"{'' if perms == 'ask' else ' · ' + perms} · /help{_RESET}")
@@ -772,7 +838,8 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
                 "(sudo, rm -rf, force-push, service stop still ask); amebo -y starts in it\n"
                 "  /mode     default | code — code adds file editing, runs in the start "
                 "directory (amebo --mode=code)\n"
-                "  /model    show or switch: a provider (kimi, minimax, anthropic) or a "
+                "  /model    show or switch: max (your Claude subscription; max:fable "
+                "picks the model), a provider (kimi, minimax, anthropic) or a "
                 "model id, e.g. /model claude-opus-5-5 (amebo --model=…)\n"
                 "  /permissions  ask | edit | auto | skip — what runs without asking "
                 "(amebo --permissions=edit; skip: only sudo asks, amebo --skip-permissions)\n"
@@ -806,7 +873,7 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
                 llm["client"], llm["model"], llm["provider"] = picked
             out(f"  model {llm['model']} ({llm['provider']})")
             if not arg:
-                out("  " + " · ".join(
+                out("  max (your Claude subscription) · " + " · ".join(
                     f"{p} {'key set' if os.getenv(k) else 'no key (' + k + ')'}"
                     for p, k in _providers().items()))
             continue
@@ -829,11 +896,8 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
                                          current=session)
             if picked_ref:
                 session = picked_ref
-                mgr = ConversationManager(
-                    source_type="cli", source_ref=session,
-                    instance_slug=os.getenv("AMEBO_CLI_INSTANCE", "whatscookin"),
-                )
-                code_history.clear()
+                mgr = open_thread(session)
+                forget()
                 last_trace = []
                 _show_last_exchange(mgr, out)
             continue
@@ -874,6 +938,12 @@ def run_repl(in_stream=None, out=print, argv: Optional[List[str]] = None) -> int
                           known=" ".join(mgr.opened_sites()), said=user)
 
         def run(msgs):
+            if llm["provider"] == "max":
+                return _run_max_turn(
+                    llm["client"], system_prompt + CITE_NOTE, msgs, tools_for(mode["mode"]),
+                    tctx, principal, out, status, last_trace, work_out=work,
+                    max_rounds=_CODE_MAX_TOOL_ROUNDS if coding else _MAX_TOOL_ROUNDS,
+                    sources=sources)
             return _run_turn(llm["client"], llm["model"], system_prompt + CITE_NOTE, msgs,
                              tools_for(mode["mode"]), tctx,
                              principal, out, status, last_trace,

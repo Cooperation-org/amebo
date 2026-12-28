@@ -14,8 +14,10 @@
 #   AMEBO_CLI_SESSION    thread name; reuse to resume a conversation
 #   AMEBO_CLI_INSTANCE   amebo instance slug (default: whatscookin)
 # The running Slack service is untouched — these apply only to this shell.
-# Opus needs Anthropic API credits (a Max subscription cannot fund the API):
+# Opus on API credits:
 #   AMEBO_CLI_PROVIDER=anthropic AMEBO_CLI_MODEL=claude-opus-4-8 amebo
+# Opus on your Claude subscription, as the default (put it in your shell profile):
+#   export AMEBO_CLI_PROVIDER=max
 #
 # Usage:  amebo        new session
 #         amebo -c     resume your last session
@@ -24,6 +26,9 @@
 #         amebo --skip-permissions   everything runs without asking, except sudo
 #         amebo --mode=code          opt-in code mode: file editing, runs in this directory
 #         amebo --permissions=ask|edit|auto|skip   what runs without asking (default: ask)
+#         amebo --model=max          Claude on your own Claude subscription, through the
+#                                    `claude` you are logged in to: amebo's prompt, tools and
+#                                    loop, no API credits. max:fable, max:sonnet pick the model
 #         amebo --model=kimi|minimax|anthropic|<model id>   e.g. --model=claude-opus-5-5
 #   In a session: /mode, /permissions, /model switch these. /model lists which keys are set.
 set -euo pipefail

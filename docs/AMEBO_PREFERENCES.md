@@ -58,6 +58,8 @@ Amebo needs to switch between **models and API keys**, for cost and for access r
 
 **Built so far** (`backend/src/services/llm_client.py`): `AMEBO_LLM_PROVIDER` selects one provider for all conversation/QA/goal calls — `kimi` (kimi-k3, the default), `minimax` (MiniMax-M3) or `anthropic`. Under kimi/minimax any requested `claude-*` id resolves to that provider's model.
 
+In the terminal, `amebo --model=max` (or `/model max`, or `AMEBO_CLI_PROVIDER=max` as the default) uses the person's own Claude subscription through the `claude` they are logged in to: amebo's prompt, tools, permissions, history and checks, no API credits (`backend/src/personal/max_model.py`). `max:fable` picks the model.
+
 Automatic downgrade: when the selected provider fails (connection, timeout, 429, 5xx, 401, 403) or a goal spends its `max_cost_usd`, calls drop to `AMEBO_LLM_FALLBACK_PROVIDER` (minimax) for `AMEBO_LLM_TRIP_HOURS` (24). The failing call itself is retried on the fallback so the request in flight still answers. A 400/404/422 is a malformed request on our side and never trips. The trip is one `bot_config` row, so every process sees it and a restart does not hand back the expensive model; `python scripts/llm_provider.py` shows it and `reset` clears it. This does switch a live thread's model when the provider is down — a lost prompt cache beats a failed request.
 
 **But don't switch mid-thread.** Conversation threads benefit from server-side (prompt) caching, so when there's a live conversation/thread going, prefer to keep it on the same model/key. Switch at natural boundaries, not mid-conversation.

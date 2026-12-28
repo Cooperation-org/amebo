@@ -16,7 +16,7 @@ Modeled after Claude Code's context management:
 
 import os
 import logging
-from typing import List, Dict, Optional, Tuple
+from typing import Callable, List, Dict, Optional, Tuple
 from anthropic import Anthropic
 
 from src.db.repositories.thread_repo import ThreadRepo
@@ -73,8 +73,12 @@ class ConversationManager:
         source_ref: str,
         workspace_id: Optional[str] = None,
         instance_slug: Optional[str] = None,
-        instance_id: Optional[int] = None
+        instance_id: Optional[int] = None,
+        summarizer: Optional[Callable[[str], Optional[str]]] = None
     ):
+        """summarizer: writes compaction summaries (prompt -> text) instead of
+        the shared LLM client; None from it means use the shared client."""
+        self._summarizer = summarizer
         self.source_type = source_type
         self.source_ref = source_ref
         self.workspace_id = workspace_id
@@ -296,27 +300,27 @@ class ConversationManager:
 
     def _generate_summary(self, conversation_text: str) -> Optional[str]:
         """Use Claude to summarize old conversation turns."""
-        from src.services.llm_client import get_llm_client, resolve_model, first_text
-        client = get_llm_client()
-        if client is None:
-            return conversation_text[:SUMMARY_MAX_TOKENS * CHARS_PER_TOKEN]
-
+        prompt = (
+            "Summarize this conversation concisely. Preserve: key facts, "
+            "decisions made, questions answered, unresolved topics. "
+            "Keep every name, number and figure the user stated, with "
+            "who or what it came from. Very long messages are shown "
+            "with their middle omitted; that is not an unfinished "
+            "answer. No pleasantries or meta-commentary.\n\n"
+            f"{conversation_text}"
+        )
         try:
+            summary = self._summarizer(prompt) if self._summarizer else None
+            if summary:
+                return summary
+            from src.services.llm_client import get_llm_client, resolve_model, first_text
+            client = get_llm_client()
+            if client is None:
+                return conversation_text[:SUMMARY_MAX_TOKENS * CHARS_PER_TOKEN]
             response = client.messages.create(
                 model=resolve_model("claude-sonnet-4-6"),
                 max_tokens=SUMMARY_MAX_TOKENS,
-                messages=[{
-                    "role": "user",
-                    "content": (
-                        "Summarize this conversation concisely. Preserve: key facts, "
-                        "decisions made, questions answered, unresolved topics. "
-                        "Keep every name, number and figure the user stated, with "
-                        "who or what it came from. Very long messages are shown "
-                        "with their middle omitted; that is not an unfinished "
-                        "answer. No pleasantries or meta-commentary.\n\n"
-                        f"{conversation_text}"
-                    )
-                }]
+                messages=[{"role": "user", "content": prompt}]
             )
             return first_text(response)
         except Exception as e:
