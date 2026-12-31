@@ -19,6 +19,8 @@ Whoever built it cannot do this part: give it to someone who has only the page.
 1. **Open the source of every number, score, quote and name, and read it there.** A source that
    is a home page, our own site or a dead link is no source: the fact comes off the page.
    Hand-typed data is unchecked until someone has compared it with the publisher.
+   A person's word is a source: a claim says first hand, second hand or web document, and whoever
+   signed it stands by it. Second hand is not a fault; hiding which one it is would be.
 2. **Press every link as the person the heading speaks to.** It does what the heading promised
    them, today, without a struggle. A link about us, or one that fits any company, goes.
 3. **Look at who is in the example.** A page for customers shows a customer, not our own team.
