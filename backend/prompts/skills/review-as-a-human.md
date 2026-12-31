@@ -11,6 +11,26 @@ they asked. Their correction is the review.
 Name the one person this is for and what they want in the next ten seconds.
 Task-swapping, on a phone, not in this thread. Everything else is off the page.
 
+## First: is it true, and is it for them?
+Project owner, 2026-12-31, on a page that had passed review: "i am so embarrased thsi was
+even live". The words were short and the layout was clean; the facts and the links were wrong.
+Whoever built it cannot do this part: give it to someone who has only the page.
+
+1. **Open the source of every number, score, quote and name, and read it there.** A source that
+   is a home page, our own site or a dead link is no source: the fact comes off the page.
+   Hand-typed data is unchecked until someone has compared it with the publisher.
+2. **Press every link as the person the heading speaks to.** It does what the heading promised
+   them, today, without a struggle. A link about us, or one that fits any company, goes.
+3. **Look at who is in the example.** A page for customers shows a customer, not our own team.
+4. **Say whose.** "My" and "your" name the person or the business. Try it with a second account
+   and a second name in the same browser.
+5. **Nothing uses an account, a name or a camera the page has not named first**, with the other
+   ways beside it.
+6. **Everyone who could start here can start**: the one who asks and the one who writes.
+7. **At the end, ask what they do with it**: send it back, post it, put it on their site, see
+   all of its data. Each is one press.
+8. **The thing they came to do is the largest thing.** An example or a face is small.
+
 ## The one pass
 1. **Render it and look at it** at 390px wide. Not the code, the picture.
 2. **Read every word aloud as them.** Anything that makes them ask "why is
